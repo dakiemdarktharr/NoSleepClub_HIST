@@ -269,8 +269,7 @@ export default function App() {
       try {
           const next = await vision.current!.request<Prediction>('predict', { image: snapshot() });
           if (current !== generation.current || !recognizing.current) break;
-          setQualityLabel(`${next.inliers ? `${next.inliers} chi tiết khớp` : next.reason}${next.latencyMs !== undefined ? ` · ${next.latencyMs} ms` : ''}`);
-          lastPredictionAt.current = performance.now();
+                    lastPredictionAt.current = performance.now();
           freshnessMs.current = predictionFreshness(next.latencyMs || 0);
           setPrediction(temporal.current.push(next));
       } catch (error) { fail(error); setPrediction(emptyPrediction); break; }
@@ -432,7 +431,8 @@ export default function App() {
     event.preventDefault(); changeView(link.to.view === 'walk' && view !== 'walk' ? { view: 'walk', stop: lastStop.current } : link.to);
   }}><Icon name={link.icon} size={20}/><span>{link.label}</span></a>)}</nav>;
   const publicCamera = mode === 'user' && !useRoom;
-  const cameraNote = !camera ? '' : !modelReady ? m(status) : m(qualityLabel);
+  const preparing = !modelReady || prediction.reason === emptyPrediction.reason;
+  const cameraNote = !camera || mode === 'user' ? '' : !modelReady ? m(status) : m(qualityLabel);
   return <>
     <div ref={appRoot} className={`app-shell view-${view}`}>
       <header className="app-header">
@@ -452,7 +452,7 @@ export default function App() {
               <button className="primary camera-start" disabled={busy} onClick={() => void openCamera()}><Icon name="camera" size={20}/><span>{t('startCamera')}</span></button>
             </div>}
             {camera && <div className="camera-topline"><span className="camera-state" role="status">{recording ? `${seconds(elapsed)} / 00:05` : cameraNote}</span><div className="camera-actions"><button aria-label={t('switchCamera')} disabled={locked} onClick={() => { facing.current = facing.current === 'environment' ? 'user' : 'environment'; void openCamera(); }}><Icon name="flip"/></button><button aria-label={t('stopCamera')} disabled={recording || busy} onClick={stopCamera}><Icon name="close"/></button></div></div>}
-            {mode === 'user' && camera && <div className={`recognition-result ${prediction.label ? 'matched' : ''}`} role="status" aria-live="polite" aria-atomic="true"><strong>{matchedSite ? matchedSite[tour.state.language].name : prediction.label || '...'}</strong><span>{prediction.label ? t('locatedAt') : m(prediction.reason)}</span>{matchedSite && <button className="primary recognized-story" onClick={openMatchedSite}><Icon name="book" size={20}/><span>{tourText(locale, 'openStory')}</span></button>}</div>}
+            {mode === 'user' && camera && <div className={`recognition-result ${prediction.label ? 'matched' : ''}`} role="status" aria-live="polite" aria-atomic="true">{!prediction.label && preparing ? <strong className="finding"><i className="spinner"/>{m('Đang chuẩn bị nhận diện…')}</strong> : <><strong>{matchedSite ? matchedSite[tour.state.language].name : prediction.label || '...'}</strong><span>{prediction.label ? t('locatedAt') : m(prediction.reason)}</span></>}{matchedSite && <button className="primary recognized-story" onClick={openMatchedSite}><Icon name="book" size={20}/><span>{tourText(locale, 'openStory')}</span></button>}</div>}
             {mode === 'dev' && camera && <div className="capture-controls"><button className={`capture-button ${recording ? 'is-recording' : ''}`} aria-label={recording ? t('stopRecording') : t('recordFive')} disabled={busy || !!draft} onClick={recording ? stopRecording : startRecording}><span/></button><span>{recording ? t('clearFrames', {n: sampleCount}) : t('recordFive')}</span></div>}
           </div>
         </section>

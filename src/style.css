@@ -4,7 +4,7 @@
   --body:'Noto Serif Variable',serif;--display:'Noto Serif Variable',serif;
   --small:.8125rem;--text:1rem;--lead:1.25rem;--title:1.75rem;
   --head:64px;--foot:0px;--edge:clamp(16px,3.4vw,56px);--stage:calc(100svh - var(--head) - var(--foot));--fold:cubic-bezier(.3,.05,.15,1);
-  font:400 16px/1.6 var(--body);color:var(--ink);background:var(--paper);font-optical-sizing:auto;font-kerning:normal;font-synthesis:none;scrollbar-gutter:stable;-webkit-text-size-adjust:100%}
+  font:400 16px/1.6 var(--body);color:var(--ink);background:var(--paper);font-optical-sizing:auto;font-kerning:normal;font-synthesis:none;-webkit-text-size-adjust:100%}
 *{box-sizing:border-box}body{margin:0}h1,h2,h3,p,figure,ul,ol,dl,dd{margin:0}ul,ol{padding:0;list-style:none}h1,h2,h3{text-wrap:balance}p{text-wrap:pretty}
 svg,img{display:block}a{color:inherit;text-underline-offset:3px}[hidden]{display:none!important}
 h1,h2{font-family:var(--display);font-weight:900;font-stretch:62.5%;letter-spacing:-.015em;line-height:1}
@@ -54,8 +54,8 @@ main{padding-top:var(--head)}
 .face{position:absolute;inset:0;pointer-events:none}.face button{pointer-events:auto}
 .face:not(:first-child){visibility:hidden}
 .face h1,.face h2{position:absolute;left:var(--edge);top:clamp(16px,3.4svh,40px)}
-.cover h1{color:var(--paper-light);font-size:min(11.6vw,17.5svh);line-height:.96;white-space:nowrap}.cover h1 span{display:block}
-.stop-face h2{font-size:min(8.6vw,15.5svh);line-height:.96;max-width:5.6em;color:var(--paper-light)}
+.cover h1{color:var(--paper-light);font-size:min(10vw,14.5svh);line-height:.96;white-space:nowrap}.cover h1 span{display:block}
+.stop-face h2{font-size:min(7.8vw,13.6svh);line-height:.96;max-width:5.6em;color:var(--paper-light)}
 .stop-cathedral h2{color:var(--ink)}.stop-palace h2{color:var(--ink)}
 /* Controls sit above the drawing, headlines behind it */
 .stage canvas,.still{z-index:1}.tags,.cover-foot,.last-face .stop-list,.last-foot,.offline-note{z-index:2}.face{isolation:auto}
@@ -103,7 +103,7 @@ main{padding-top:var(--head)}
 .camera-start.primary{min-height:56px;padding-inline:28px;font-size:var(--lead)}
 .camera-topline{position:absolute;inset:16px var(--edge) auto;display:flex;justify-content:space-between;align-items:center;gap:12px}.camera-state{padding:8px 12px;background:var(--paper-light);font-size:var(--small)}.camera-state:empty{visibility:hidden}.camera-actions{display:flex;gap:8px}.camera-actions button{width:48px;min-height:48px;padding:0!important}
 .recognition-result{position:absolute;left:50%;bottom:28px;translate:-50% 0;width:min(560px,100% - 32px);padding:20px 24px;background:var(--paper-light);display:grid;gap:4px;justify-items:start;transform-origin:50% 100%}
-.recognition-result strong{font-size:var(--title);line-height:1.15;font-weight:900;font-stretch:62.5%;overflow-wrap:anywhere}.recognition-result.matched{animation:stand .42s var(--fold)}@keyframes stand{from{transform:perspective(900px) rotateX(-80deg)}}.recognized-story{margin-top:12px}
+.recognition-result strong{font-size:var(--title);line-height:1.15;font-weight:900;font-stretch:62.5%;overflow-wrap:anywhere}.recognition-result.matched{animation:stand .42s var(--fold)}@keyframes stand{from{transform:perspective(900px) rotateX(-80deg)}}.recognized-story{margin-top:12px}.recognition-result .finding{display:flex;align-items:center;gap:12px}
 .capture-controls{position:absolute;left:0;right:0;bottom:28px;display:grid;justify-items:center;gap:12px}.capture-controls>span{padding:4px 12px;background:var(--paper-light);font-size:var(--small)}
 .capture-button{width:80px;height:80px;padding:0;border:3px solid var(--paper-light);border-radius:50%;background:#243b3266!important}.capture-button span{width:60px;height:60px;border-radius:50%;background:#c04a3a;transition:border-radius .2s,transform .2s}.capture-button.is-recording span{border-radius:4px;transform:scale(.55)}
 .error-toast{position:fixed;z-index:14;left:50%;bottom:calc(var(--foot) + 20px);translate:-50% 0;width:min(560px,100% - 32px);display:flex;align-items:center;gap:12px;padding:8px 8px 8px 20px;background:var(--ochre);box-shadow:0 8px 20px #1c2e2740}.error-toast.over-start{bottom:auto;top:calc(var(--head) + 12px)}.error-toast.over-camera{bottom:auto;top:calc(var(--head) + 76px)}.error-toast span{flex:1}

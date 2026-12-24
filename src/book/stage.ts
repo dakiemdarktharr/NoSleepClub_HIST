@@ -1,13 +1,15 @@
-import { AmbientLight, BufferAttribute, BufferGeometry, Color, CanvasTexture, DirectionalLight, DoubleSide, ExtrudeGeometry, Group as Node, Matrix4, Mesh, MeshBasicMaterial, MeshLambertMaterial, NoToneMapping, Path, PCFShadowMap, PerspectiveCamera, PlaneGeometry, RepeatWrapping, Scene, ShadowMaterial, Shape, SRGBColorSpace, Texture, Vector3, WebGLRenderer, type Material } from 'three';
+import { AmbientLight, BufferAttribute, BufferGeometry, Color, CanvasTexture, DirectionalLight, DoubleSide, ExtrudeGeometry, Group as Node, Matrix4, Mesh, MeshBasicMaterial, MeshLambertMaterial, NoToneMapping, Path, PCFShadowMap, PerspectiveCamera, PlaneGeometry, RepeatWrapping, Scene, ShadowMaterial, Shape, SRGBColorSpace, Texture, Vector3, WebGLRenderer, WebGLRenderTarget, type Material } from 'three';
 import { SVGLoader } from 'three/addons/loaders/SVGLoader.js';
 import type { Cut, Panel } from './art';
 import { SPREADS } from './scenes';
 
-const UNIT = 1 / 100, LEAF = 26, SHEET = 9.6, WIDE = 90, HALF = Math.PI / 2;
+const UNIT = 1 / 100, LEAF = 26, SHEET = 15, PAVED = 5.6, WIDE = 90, HALF = Math.PI / 2;
 /** What the page tells the book: which spread (fractions are a leaf mid-turn) and where the crease sits on screen. */
 export type Pose = { progress: number; crease: number; lean: number; look: number; ride: number };
 type Built = { node: Node; clock?: { hour: Mesh; minute: Mesh }; riders: { mesh: Mesh; x: number; way: number }[] };
 
+/** Let the browser draw and answer input before the next piece of work. */
+const pause = () => new Promise<void>(done => { if ('requestIdleCallback' in window) requestIdleCallback(() => done(), { timeout: 200 }); else setTimeout(done, 16); });
 async function picture(svg: string) {
   const image = new Image(); image.decoding = 'async';
   image.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg); await image.decode(); return image;
@@ -21,7 +23,7 @@ export class PaperBook {
   private sun = new DirectionalLight('#fff3dc', 2.5);
   private spreads = new Map<number, Built>(); private building = new Map<number, Promise<void>>();
   private leaf: Mesh<PlaneGeometry, MeshBasicMaterial[]>; private floors: Mesh<PlaneGeometry, MeshBasicMaterial>[] = [];
-  private rim: Mesh; private shades: Mesh[] = []; private tiles = new Texture(); private bands: Mesh<PlaneGeometry, MeshBasicMaterial>[] = []; private water: Texture | null = null;
+  private rim: Mesh; private shades: Mesh[] = []; private tiles = new Texture(); private bands: Mesh<PlaneGeometry, MeshBasicMaterial>[] = []; private water: Texture | null = null; private paving: { short: PlaneGeometry; long: PlaneGeometry; tall: PlaneGeometry } | null = null;
   private target: Pose = { progress: 0, crease: .62, lean: 0, look: 0, ride: 0 }; private now: Pose = { ...this.target };
   private frame = 0; private last = 0; private visible = true; private disposed = false; private rise = 0; private riseSpeed = 0; private width = 1; private height = 1; private narrow = false;
   private minuteTimer = 0;
@@ -56,8 +58,25 @@ export class PaperBook {
   }
   async start() {
     await this.loadFloor(); this.resize(); await this.ensure(Math.round(this.target.progress));
-    if (this.disposed) return;
+    if (this.disposed) return; void this.prepare();
     this.now = { ...this.target }; this.rise = this.still ? 1 : 0; this.riseSpeed = 0; this.onReady(); this.wake();
+  }
+  /** Build and upload the other pages in small steps while nothing is moving, so turning to one never waits for it. */
+  private async prepare() {
+    const here = Math.round(this.target.progress), narrow = this.narrow;
+    const order = SPREADS.map((_, i) => i).filter(i => i !== here).sort((a, b) => Math.abs(a - here) - Math.abs(b - here) || b - a);
+    const speck = new WebGLRenderTarget(1, 1);
+    for (const index of order) {
+      await this.ensure(index, true); const built = this.spreads.get(index); if (this.disposed || narrow !== this.narrow || !built) break;
+      const parts: Mesh[] = []; built.node.traverse(item => { if (item instanceof Mesh) parts.push(item); });
+      for (const { material } of parts) { const map = ([material].flat()[0] as MeshLambertMaterial).map; if (map) { await pause(); if (this.disposed) break; this.renderer.initTexture(map); } }
+      await pause(); if (this.disposed) break;
+      // One invisible pixel sends the shapes to the graphics card.
+      const shown = built.node.visible; built.node.visible = true; built.node.traverse(item => { item.frustumCulled = false; });
+      this.renderer.setRenderTarget(speck); this.renderer.render(this.scene, this.camera); this.renderer.setRenderTarget(null);
+      built.node.visible = shown; built.node.traverse(item => { item.frustumCulled = true; });
+    }
+    speck.dispose();
   }
   /** Open the current page from flat again. */
   unfold() { if (!this.still) { this.rise = .02; this.riseSpeed = 0; this.wake(); } }
@@ -82,8 +101,13 @@ export class PaperBook {
       const tile = new Image(); tile.src = '/art/indochine-tiles.svg'; await tile.decode();
       const canvas = document.createElement('canvas'); canvas.width = canvas.height = 256; const ink = canvas.getContext('2d')!; ink.fillStyle = '#ede5d3'; ink.fillRect(0, 0, 256, 256); ink.globalAlpha = .72; ink.drawImage(tile, 0, 0, 256, 256);
       this.tiles = new CanvasTexture(canvas); this.tiles.colorSpace = SRGBColorSpace; this.tiles.wrapS = this.tiles.wrapT = RepeatWrapping; this.tiles.anisotropy = 8; this.tiles.generateMipmaps = true;
-      const band = new PlaneGeometry(WIDE, 5.6); band.translate(0, 2.8, 0);
-      const uv = band.attributes.uv as BufferAttribute; for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * WIDE / .8, uv.getY(i) * 7);
+      // Pages with controls on the floor leave plain paper for them; the stops are paved up to the reader's feet.
+      const paved = (depth: number) => {
+        const band = new PlaneGeometry(WIDE, depth); band.translate(0, depth / 2, 0);
+        const uv = band.attributes.uv as BufferAttribute; for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * WIDE / .8, uv.getY(i) * depth / .8);
+        return band;
+      };
+      this.paving = { short: paved(PAVED), long: paved(SHEET), tall: paved(SHEET * 1.6) }; const band = this.paving.short;
       for (const host of [this.floors[0], this.floors[1]]) { const mesh = new Mesh(band, new MeshBasicMaterial({ map: this.tiles, side: DoubleSide, polygonOffset: true, polygonOffsetFactor: -1 })); mesh.renderOrder = -2; this.bands.push(mesh); host.add(mesh); }
       this.water = await this.river();
     } catch { /* A plain page still stands. */ }
@@ -103,17 +127,17 @@ export class PaperBook {
     const mesh = new Mesh(new PlaneGeometry(12.45, 5.45), new MeshLambertMaterial({ map, alphaTest: .45, alphaToCoverage: true, side: DoubleSide, flatShading: true }));
     mesh.position.set(piece.x || 0, piece.y || 0, piece.z); mesh.scale.setScalar(piece.s || 1); mesh.castShadow = true; return mesh;
   }
-  private ensure(index: number) {
+  private ensure(index: number, gently = false) {
     if (index < 0 || index >= SPREADS.length) return Promise.resolve();
     let job = this.building.get(index);
-    if (!job) { const narrow = this.narrow; job = this.make(index).then(built => { if (this.disposed || narrow !== this.narrow) { this.discard(built.node); return; } this.spreads.set(index, built); this.scene.add(built.node); this.setClock(); this.wake(); }); this.building.set(index, job); }
+    if (!job) { const narrow = this.narrow; job = this.make(index, gently).then(built => { if (this.disposed || narrow !== this.narrow) { this.discard(built.node); return; } this.spreads.set(index, built); this.scene.add(built.node); this.setClock(); this.wake(); }); this.building.set(index, job); }
     return job;
   }
-  private async make(index: number): Promise<Built> {
+  private async make(index: number, gently: boolean): Promise<Built> {
     const node = new Node(); node.matrixAutoUpdate = false; node.visible = false; let clock: Built['clock']; const riders: Built['riders'] = [];
     for (const group of SPREADS[index].groups(this.narrow)) {
       const holder = new Node(); holder.position.set(group.x || 0, 0, group.z || 0); holder.scale.setScalar(group.s || 1); node.add(holder);
-      await Promise.all(group.pieces.map(async piece => {
+      const add = async (piece: Cut | Panel) => {
         if ('panel' in piece) { holder.add(this.panel(piece)); return; }
         const mesh = piece.dragon ? await this.dragon(piece) : await this.cut(piece, (group.s || 1) * (piece.s || 1)); holder.add(mesh);
         if (piece.ride) riders.push({ mesh, x: piece.x || 0, way: piece.ride });
@@ -121,7 +145,9 @@ export class PaperBook {
           const hand = (w: number, h: number) => { const g = new PlaneGeometry(w, h); g.translate(0, h / 2 - .02, 0); const m = new Mesh(g, new MeshBasicMaterial({ color: '#243b32', side: DoubleSide })); m.position.set(0, 3.45, piece.z + .1); holder.add(m); return m; };
           clock = { hour: hand(.05, .15), minute: hand(.035, .22) };
         }
-      }));
+      };
+      if (gently) for (const piece of group.pieces) { await pause(); if (this.disposed) break; await add(piece); }
+      else await Promise.all(group.pieces.map(add));
     }
     return { node, clock, riders };
   }
@@ -176,7 +202,7 @@ export class PaperBook {
       node.matrix.copy(basis(dir(open), i === index ? out : leaf)); if (i !== index) node.matrix.setPosition(new Vector3(0, leaf.z, -leaf.y).multiplyScalar(.07 * (1 - stand))); node.matrixWorldNeedsUpdate = true;
       for (const rider of riders) rider.mesh.position.x = rider.x + rider.way * (i === index ? now.ride : now.ride - 1.2) * 1.5;
     }
-    this.leaf.visible = turning; const long = this.narrow ? SHEET * 2 : SHEET, stretch = new Matrix4().makeScale(1, long, 1);
+    this.leaf.visible = turning; const long = this.narrow ? SHEET * 1.6 : SHEET, stretch = new Matrix4().makeScale(1, long, 1);
     this.leaf.matrix.copy(flat(leaf, 0)).multiply(stretch); this.rim.visible = turning && fall < .97; this.rim.matrix.copy(flat(leaf, 0)); this.rim.matrix.setPosition(leaf.clone().multiplyScalar(long));
     const shade = .74 + .26 * Math.abs(Math.cos(fall * Math.PI));
     this.leaf.material[0].color.set(SPREADS[index].back).multiplyScalar(shade);
@@ -185,7 +211,7 @@ export class PaperBook {
     // The reverse of the falling leaf is the next pavement.
     this.floors[1].visible = turning; this.floors[1].matrix.copy(flat(leaf, .015)).multiply(new Matrix4().makeScale(1, long / LEAF, 1)); this.floors[1].material.color.set(new Color(next.floor)).multiplyScalar(shade); this.floors[1].material.side = 1;
     this.leaf.material[1].visible = false;
-    [SPREADS[index], next].forEach((spread, i) => { const band = this.bands[i], map = spread.water && this.water || this.tiles; if (band && band.material.map !== map) { band.material.map = map; } if (band) band.material.color.setScalar(i ? shade : 1); });
+    [SPREADS[index], next].forEach((spread, i) => { const band = this.bands[i], map = spread.water && this.water || this.tiles; if (band && band.material.map !== map) { band.material.map = map; } if (band && this.paving) { band.geometry = this.paving[!spread.paved ? 'short' : this.narrow ? 'tall' : 'long']; band.material.color.setScalar(i ? shade : 1); } });
     if (this.bands[1]) this.bands[1].scale.y = LEAF / long;
     const planes: [Vector3, number, boolean][] = [[out, .012, true], [up, -.012, true], [leaf, .035, turning], [leaf, -.02, turning]];
     planes.forEach(([d, offset, on], i) => { this.shades[i].visible = on; if (on) { this.shades[i].matrix.copy(flat(d, offset)); if (i > 1) this.shades[i].matrix.multiply(new Matrix4().makeScale(1, long / LEAF, 1)); } });

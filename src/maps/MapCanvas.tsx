@@ -56,6 +56,8 @@ export default forwardRef<MapHandle, Props>(function MapCanvas(props, ref) {
         for (const layer of routeLayers()) instance.addLayer(layer);
       }
       for (const layer of instance.getStyle().layers) {
+        // Foreign road shields have no data here and only log warnings.
+        if (/shield/.test(layer.id)) { instance.removeLayer(layer.id); continue; }
         if (layer.type === 'background') instance.setPaintProperty(layer.id, 'background-color', '#e8e5d9');
         else if (layer.type === 'fill' && /water/.test(layer.id)) instance.setPaintProperty(layer.id, 'fill-color', '#bbcfc6');
       }
