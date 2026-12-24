@@ -1,13 +1,16 @@
-import { AmbientLight, BufferAttribute, BufferGeometry, Color, CanvasTexture, DirectionalLight, DoubleSide, ExtrudeGeometry, Group as Node, Matrix4, Mesh, MeshBasicMaterial, MeshLambertMaterial, NoToneMapping, Path, PCFShadowMap, PerspectiveCamera, PlaneGeometry, RepeatWrapping, Scene, ShadowMaterial, Shape, SRGBColorSpace, Texture, Vector3, WebGLRenderer, WebGLRenderTarget, type Material } from 'three';
+import { AmbientLight, BufferAttribute, BufferGeometry, CanvasTexture, DirectionalLight, DoubleSide, ExtrudeGeometry, Group as Node, Matrix4, Mesh, MeshBasicMaterial, MeshLambertMaterial, NoToneMapping, Path, PCFShadowMap, PerspectiveCamera, PlaneGeometry, RepeatWrapping, Scene, ShadowMaterial, Shape, SRGBColorSpace, Texture, Vector3, WebGLRenderer, WebGLRenderTarget, type Material } from 'three';
 import { SVGLoader } from 'three/addons/loaders/SVGLoader.js';
 import type { Cut, Panel } from './art';
 import { SPREADS } from './scenes';
 
-const UNIT = 1 / 100, LEAF = 26, SHEET = 15, PAVED = 5.6, WIDE = 90, HALF = Math.PI / 2;
-/** What the page tells the book: which spread (fractions are a leaf mid-turn) and where the crease sits on screen. */
-export type Pose = { progress: number; crease: number; lean: number; look: number; ride: number };
-type Built = { node: Node; clock?: { hour: Mesh; minute: Mesh }; riders: { mesh: Mesh; x: number; way: number }[] };
+const UNIT = 1 / 100, LEAF = 26, SHEET = 15, PAVED = 5.6, WIDE = 90, HALF = Math.PI / 2, CREASE = .62;
+/** What the scroll tells the book: the page on show (fractions are two pages passing), each page's crease height, and how far each page has been read. */
+export type Pose = { progress: number; creases: number[]; rides: number[]; lean: number; look: number };
+type Built = { node: Node; folds: Node[]; clock?: { hour: Mesh; minute: Mesh }; riders: { mesh: Mesh; x: number; way: number }[] };
 
+/** Stiff paper standing up: one small overshoot, then still. Time is in seconds. */
+const standing = (time: number) => time <= 0 ? 0 : time > 2 ? 1 : 1 - Math.exp(-4.3 * time) * (Math.cos(4.86 * time) + .885 * Math.sin(4.86 * time));
+const STEP = .09, SETTLED = 3;
 /** Let the browser draw and answer input before the next piece of work. */
 const pause = () => new Promise<void>(done => { if ('requestIdleCallback' in window) requestIdleCallback(() => done(), { timeout: 200 }); else setTimeout(done, 16); });
 async function picture(svg: string) {
@@ -22,13 +25,12 @@ export class PaperBook {
   private renderer: WebGLRenderer; private scene = new Scene(); private camera = new PerspectiveCamera(24, 1, 1, 120);
   private sun = new DirectionalLight('#fff3dc', 2.5);
   private spreads = new Map<number, Built>(); private building = new Map<number, Promise<void>>();
-  private leaf: Mesh<PlaneGeometry, MeshBasicMaterial[]>; private floors: Mesh<PlaneGeometry, MeshBasicMaterial>[] = [];
-  private rim: Mesh; private shades: Mesh[] = []; private tiles = new Texture(); private bands: Mesh<PlaneGeometry, MeshBasicMaterial>[] = []; private water: Texture | null = null; private paving: { short: PlaneGeometry; long: PlaneGeometry; tall: PlaneGeometry } | null = null;
-  private target: Pose = { progress: 0, crease: .62, lean: 0, look: 0, ride: 0 }; private now: Pose = { ...this.target };
-  private frame = 0; private last = 0; private visible = true; private disposed = false; private rise = 0; private riseSpeed = 0; private width = 1; private height = 1; private narrow = false;
+  private shades: Mesh[] = []; private tiles = new Texture(); private band: Mesh<PlaneGeometry, MeshBasicMaterial> | null = null; private water: Texture | null = null; private paving: { short: PlaneGeometry; long: PlaneGeometry; tall: PlaneGeometry } | null = null;
+  private target: Pose = { progress: 0, creases: SPREADS.map(() => CREASE), rides: SPREADS.map(() => 0), lean: 0, look: 0 }; private now: Pose = structuredClone(this.target);
+  /** Seconds since each page popped up. A page opens once and never folds back. */
+  private ages = SPREADS.map(() => -1); private driven = SPREADS.map(() => -1); private started = false;
+  private frame = 0; private last = 0; private visible = true; private disposed = false; private width = 1; private height = 1; private narrow = false;
   private minuteTimer = 0;
-  /** The page behind the drawing, reported when it changes so CSS can paint it under the headline. */
-  onBack: (color: string) => void = () => {};
   onReady: () => void = () => {};
   onFrame: (pose: Pose) => void = () => {};
   constructor(private canvas: HTMLCanvasElement, private still = false) {
@@ -40,26 +42,17 @@ export class PaperBook {
     Object.assign(this.sun.shadow.camera, { left: -14, right: 14, top: 11, bottom: -11, near: 2, far: 50 });
     this.scene.add(this.sun, this.sun.target, new AmbientLight('#e8ecf5', 1.75));
     const plane = new PlaneGeometry(WIDE, LEAF); plane.translate(0, LEAF / 2, 0);
-    const sheet = new PlaneGeometry(WIDE, 1); sheet.translate(0, .5, 0);
-    this.leaf = new Mesh(sheet, [new MeshBasicMaterial(), new MeshBasicMaterial()]);
-    // Two faces: the page we leave, and on its reverse the floor of the page we enter.
-    sheet.addGroup(0, 6, 0); sheet.addGroup(0, 6, 1);
-    this.leaf.material[0].side = 0; this.leaf.material[1].side = 1; this.leaf.renderOrder = -2; this.scene.add(this.leaf);
-    const rim = new Mesh(new PlaneGeometry(WIDE, .09), new MeshBasicMaterial({ color: '#f8f3e8', side: DoubleSide })); this.rim = rim; rim.matrixAutoUpdate = false; this.scene.add(rim);
     for (let i = 0; i < 2; i++) {
-      const floor = new Mesh(plane, new MeshBasicMaterial({ side: DoubleSide })); floor.renderOrder = -3; floor.material.visible = i > 0; // CSS paints the open page's plain paper; only its pavement is drawn here
-      this.floors.push(floor); this.scene.add(floor);
+      const shade = new Mesh(plane, new ShadowMaterial({ color: '#16241d', opacity: .3, side: DoubleSide, depthWrite: false })); shade.receiveShadow = true; shade.renderOrder = -1; shade.matrixAutoUpdate = false; this.shades.push(shade); this.scene.add(shade);
     }
-    for (let i = 0; i < 4; i++) {
-      const shade = new Mesh(plane, new ShadowMaterial({ color: '#16241d', opacity: .3, side: DoubleSide, depthWrite: false })); shade.receiveShadow = true; shade.renderOrder = -1; this.shades.push(shade); this.scene.add(shade);
-    }
-    for (const mesh of [this.leaf, ...this.floors, ...this.shades]) mesh.matrixAutoUpdate = false;
+    this.shades[0].matrix.copy(this.sheet(0, .012)); this.shades[1].matrix.copy(this.sheet(HALF, -.012));
+    this.renderer.setScissorTest(true);
     this.minuteTimer = window.setInterval(() => { this.setClock(); this.wake(); }, 20000);
   }
   async start() {
     await this.loadFloor(); this.resize(); await this.ensure(Math.round(this.target.progress));
     if (this.disposed) return; void this.prepare();
-    this.now = { ...this.target }; this.rise = this.still ? 1 : 0; this.riseSpeed = 0; this.onReady(); this.wake();
+    this.now = structuredClone(this.target); this.started = true; this.onReady(); this.wake();
   }
   /** Build and upload the other pages in small steps while nothing is moving, so turning to one never waits for it. */
   private async prepare() {
@@ -78,9 +71,7 @@ export class PaperBook {
     }
     speck.dispose();
   }
-  /** Open the current page from flat again. */
-  unfold() { if (!this.still) { this.rise = .02; this.riseSpeed = 0; this.wake(); } }
-  set(pose: Partial<Pose>) { Object.assign(this.target, pose); if (this.still) this.now = { ...this.target }; const p = this.target.progress; void this.ensure(Math.floor(p)); void this.ensure(Math.ceil(p)); this.wake(); }
+  set(pose: Partial<Pose>) { Object.assign(this.target, pose); if (this.still) this.now = structuredClone(this.target); const p = this.target.progress; void this.ensure(Math.floor(p)); void this.ensure(Math.ceil(p)); this.wake(); }
   show(value: boolean) { this.visible = value; if (value) this.wake(); else { cancelAnimationFrame(this.frame); this.frame = 0; } }
   resize() {
     const box = this.canvas.parentElement!.getBoundingClientRect(); if (!box.width || !box.height) return;
@@ -107,8 +98,8 @@ export class PaperBook {
         const uv = band.attributes.uv as BufferAttribute; for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * WIDE / .8, uv.getY(i) * depth / .8);
         return band;
       };
-      this.paving = { short: paved(PAVED), long: paved(SHEET), tall: paved(SHEET * 1.6) }; const band = this.paving.short;
-      for (const host of [this.floors[0], this.floors[1]]) { const mesh = new Mesh(band, new MeshBasicMaterial({ map: this.tiles, side: DoubleSide, polygonOffset: true, polygonOffsetFactor: -1 })); mesh.renderOrder = -2; this.bands.push(mesh); host.add(mesh); }
+      this.paving = { short: paved(PAVED), long: paved(SHEET), tall: paved(SHEET * 1.6) };
+      this.band = new Mesh(this.paving.short, new MeshBasicMaterial({ map: this.tiles, side: DoubleSide })); this.band.renderOrder = -2; this.band.matrixAutoUpdate = false; this.band.matrix.copy(this.sheet(0, -.02)); this.scene.add(this.band);
       this.water = await this.river();
     } catch { /* A plain page still stands. */ }
   }
@@ -134,9 +125,10 @@ export class PaperBook {
     return job;
   }
   private async make(index: number, gently: boolean): Promise<Built> {
-    const node = new Node(); node.matrixAutoUpdate = false; node.visible = false; let clock: Built['clock']; const riders: Built['riders'] = [];
+    const node = new Node(); node.visible = false; const folds: Node[] = []; let clock: Built['clock']; const riders: Built['riders'] = [];
     for (const group of SPREADS[index].groups(this.narrow)) {
-      const holder = new Node(); holder.position.set(group.x || 0, 0, group.z || 0); holder.scale.setScalar(group.s || 1); node.add(holder);
+      const holder = new Node(); holder.position.set(group.x || 0, 0, group.z || 0); holder.scale.setScalar(group.s || 1);
+      const fold = new Node(); fold.matrixAutoUpdate = false; fold.add(holder); node.add(fold); folds.push(fold);
       const add = async (piece: Cut | Panel) => {
         if ('panel' in piece) { holder.add(this.panel(piece)); return; }
         const mesh = piece.dragon ? await this.dragon(piece) : await this.cut(piece, (group.s || 1) * (piece.s || 1)); holder.add(mesh);
@@ -146,10 +138,10 @@ export class PaperBook {
           clock = { hour: hand(.05, .15), minute: hand(.035, .22) };
         }
       };
-      if (gently) for (const piece of group.pieces) { await pause(); if (this.disposed) break; await add(piece); }
+      if (gently) for (const piece of group.pieces) { if (Math.abs(this.target.progress - index) >= 1) await pause(); if (this.disposed) break; await add(piece); }
       else await Promise.all(group.pieces.map(add));
     }
-    return { node, clock, riders };
+    return { node, folds, clock, riders };
   }
   private panel({ panel, color }: Panel) {
     const geometry = new BufferGeometry(); geometry.setAttribute('position', new BufferAttribute(new Float32Array(panel.flatMap(([x, y, z]) => [x * UNIT, y * UNIT, z * UNIT])), 3)); geometry.setIndex([0, 1, 2, 0, 2, 3]); geometry.computeVertexNormals();
@@ -174,54 +166,44 @@ export class PaperBook {
   private tick = (time: number) => {
     this.frame = 0; const dt = this.last ? Math.min(.05, (time - this.last) / 1000) : 1 / 60; this.last = time;
     let moving = false; const now = this.now, goal = this.target;
-    for (const key of ['progress', 'crease', 'lean', 'look', 'ride'] as const) {
-      const gap = goal[key] - now[key];
-      if (Math.abs(gap) < .0004) now[key] = goal[key]; else { now[key] += gap * (1 - Math.exp(-dt * (key === 'lean' || key === 'look' ? 5 : 11))); moving = true; }
-    }
-    if (this.rise !== 1) { // Stiff paper: one small overshoot, then still.
-      this.riseSpeed += ((1 - this.rise) * 42 - this.riseSpeed * 8.6) * dt; this.rise += this.riseSpeed * dt; moving = true;
-      if (Math.abs(1 - this.rise) < .001 && Math.abs(this.riseSpeed) < .01) this.rise = 1;
-    }
+    const near = (from: number, to: number, speed: number) => { const gap = to - from; if (Math.abs(gap) < .0004) return to; moving = true; return from + gap * (1 - Math.exp(-dt * speed)); };
+    // Pages move exactly with the scroll, as the leaflets on them do; the rest eases.
+    now.progress = goal.progress; now.lean = near(now.lean, goal.lean, 5); now.look = near(now.look, goal.look, 5);
+    now.creases = now.creases.map((crease, i) => near(crease, goal.creases[i], 11)); now.rides = now.rides.map((ride, i) => near(ride, goal.rides[i], 11));
+    this.ages.forEach((age, i) => {
+      if (age < 0) { if (this.started && this.spreads.has(i) && Math.abs(now.progress - i) < .42) { this.ages[i] = 0; moving = true; } }
+      else if (age < SETTLED) { this.ages[i] = age + dt; moving = true; }
+    });
     this.draw(); if (moving && this.visible) this.frame = requestAnimationFrame(this.tick);
   };
+  /** A sheet through the crease at an angle from the floor, lifted along its normal. */
+  private sheet(angle: number, offset = 0) {
+    const along = new Vector3(0, Math.sin(angle), Math.cos(angle)), normal = new Vector3(0, along.z, -along.y);
+    return new Matrix4().makeBasis(new Vector3(1, 0, 0), along, normal.clone().negate()).setPosition(normal.multiplyScalar(offset));
+  }
   draw() {
-    const { progress, crease, lean, look } = this.now, last = SPREADS.length - 1;
-    const index = Math.min(last, Math.floor(progress + 1e-4)), t = Math.max(0, progress - index), turning = t > .0005 && index < last;
-    // Ease the leaf so it leaves the back page slowly and lands softly.
-    const fall = t * t * (3 - 2 * t), angle = HALF * (1 - fall);
-    const dir = (a: number) => new Vector3(0, Math.sin(a), Math.cos(a));
-    const up = dir(HALF), out = dir(0), leaf = dir(angle), basis = (y: Vector3, z: Vector3) => new Matrix4().makeBasis(new Vector3(1, 0, 0), y, z);
-    const flat = (d: Vector3, offset: number) => { const normal = new Vector3(0, d.z, -d.y); return basis(d, normal.clone().negate()).setPosition(normal.multiplyScalar(offset)); };
-    const now = this.now;
-    for (const [i, { node, riders }] of this.spreads) {
-      node.visible = i === index ? fall < .985 : turning && i === index + 1 && fall > .6; if (!node.visible) continue;
-      // A parallel fold: every point keeps its distance along two directions, so the pop-up shuts perfectly flat.
-      // The page being left folds down just ahead of the falling leaf; the next one stands up from the leaf's reverse.
-      const settle = Math.max(0, (fall - .6) / .4), stand = settle * settle * (3 - 2 * settle);
-      const open = i === index ? turning ? HALF * Math.pow(1 - fall, 1.25) : this.rise * (1 - lean * .055) * HALF : angle + .05 + (HALF - angle - .05) * stand;
-      node.matrix.copy(basis(dir(open), i === index ? out : leaf)); if (i !== index) node.matrix.setPosition(new Vector3(0, leaf.z, -leaf.y).multiplyScalar(.07 * (1 - stand))); node.matrixWorldNeedsUpdate = true;
-      for (const rider of riders) rider.mesh.position.x = rider.x + rider.way * (i === index ? now.ride : now.ride - 1.2) * 1.5;
+    const { progress } = this.now, first = Math.floor(progress + 1e-4), second = progress - first > .001 ? first + 1 : first;
+    // Two pages share the window while one follows the other; the page nearer the top is drawn last so its camera answers project().
+    for (let index = Math.min(SPREADS.length - 1, second); index >= first; index--) this.page(index);
+    this.onFrame(this.now);
+  }
+  private page(index: number) {
+    const { progress, creases, rides, lean, look } = this.now, spread = SPREADS[index], built = this.spreads.get(index), age = this.still ? SETTLED : this.ages[index];
+    for (const { node } of this.spreads.values()) node.visible = false;
+    if (built && age >= 0) {
+      built.node.visible = true; this.driven[index] = Math.max(this.driven[index], Math.min(.3, rides[index]));
+      // A parallel fold: every point keeps its distance along both sheets, so a pop-up lies perfectly flat before it stands.
+      built.folds.forEach((fold, i) => { const rise = standing(age >= SETTLED ? SETTLED : age - i * STEP); fold.visible = rise > .01; fold.matrix.makeBasis(new Vector3(1, 0, 0), new Vector3(0, Math.sin(rise * (1 - lean * .055) * HALF), Math.cos(rise * (1 - lean * .055) * HALF)), new Vector3(0, 0, 1)); fold.matrixWorldNeedsUpdate = true; });
+      for (const rider of built.riders) rider.mesh.position.x = rider.x + rider.way * this.driven[index] * 1.5;
     }
-    this.leaf.visible = turning; const long = this.narrow ? SHEET * 1.6 : SHEET, stretch = new Matrix4().makeScale(1, long, 1);
-    this.leaf.matrix.copy(flat(leaf, 0)).multiply(stretch); this.rim.visible = turning && fall < .97; this.rim.matrix.copy(flat(leaf, 0)); this.rim.matrix.setPosition(leaf.clone().multiplyScalar(long));
-    const shade = .74 + .26 * Math.abs(Math.cos(fall * Math.PI));
-    this.leaf.material[0].color.set(SPREADS[index].back).multiplyScalar(shade);
-    const next = SPREADS[Math.min(last, index + 1)];
-    this.floors[0].matrix.copy(flat(out, -.02)); this.floors[0].material.color.set(SPREADS[index].floor);
-    // The reverse of the falling leaf is the next pavement.
-    this.floors[1].visible = turning; this.floors[1].matrix.copy(flat(leaf, .015)).multiply(new Matrix4().makeScale(1, long / LEAF, 1)); this.floors[1].material.color.set(new Color(next.floor)).multiplyScalar(shade); this.floors[1].material.side = 1;
-    this.leaf.material[1].visible = false;
-    [SPREADS[index], next].forEach((spread, i) => { const band = this.bands[i], map = spread.water && this.water || this.tiles; if (band && band.material.map !== map) { band.material.map = map; } if (band && this.paving) { band.geometry = this.paving[!spread.paved ? 'short' : this.narrow ? 'tall' : 'long']; band.material.color.setScalar(i ? shade : 1); } });
-    if (this.bands[1]) this.bands[1].scale.y = LEAF / long;
-    const planes: [Vector3, number, boolean][] = [[out, .012, true], [up, -.012, true], [leaf, .035, turning], [leaf, -.02, turning]];
-    planes.forEach(([d, offset, on], i) => { this.shades[i].visible = on; if (on) { this.shades[i].matrix.copy(flat(d, offset)); if (i > 1) this.shades[i].matrix.multiply(new Matrix4().makeScale(1, long / LEAF, 1)); } });
-    this.onBack(turning ? next.back : SPREADS[index].back);
+    if (this.band && this.paving) { this.band.geometry = this.paving[!spread.paved ? 'short' : this.narrow ? 'tall' : 'long']; this.band.material.map = spread.water && this.water || this.tiles; }
     // Fit the widest pop-up to the window; the crease line stays where the page asks for it.
-    const aspect = this.width / this.height, wide = this.narrow ? 9.2 : Math.max(SPREADS[index].width, 11.5), tan = Math.tan(this.camera.fov * Math.PI / 360);
-    const need = Math.max(wide / (2 * tan * aspect), this.narrow ? 0 : this.height < 420 ? 31 : 24), tilt = .33;
+    const aspect = this.width / this.height, wide = this.narrow ? 9.2 : Math.max(spread.width, 11.5), tan = Math.tan(this.camera.fov * Math.PI / 360);
+    const need = Math.max(wide / (2 * tan * aspect), this.narrow ? 0 : this.height < 420 ? 31 : 24), tilt = .33, top = (index - progress) * this.height;
     this.camera.aspect = aspect; this.camera.position.set(look * 1.5, Math.sin(tilt) * need, Math.cos(tilt) * need + 1.5); this.camera.lookAt(look * .25, 0, 0);
-    this.camera.setViewOffset(this.width, this.height, 0, (.5 - crease) * this.height, this.width, this.height);
-    this.camera.updateProjectionMatrix(); this.renderer.render(this.scene, this.camera); this.onFrame(this.now);
+    this.camera.setViewOffset(this.width, this.height, 0, (.5 - creases[index]) * this.height - top, this.width, this.height); this.camera.updateProjectionMatrix();
+    const from = Math.max(0, top), to = Math.min(this.height, top + this.height);
+    this.renderer.setScissor(0, this.height - to, this.width, to - from); this.renderer.render(this.scene, this.camera);
   }
   /** Screen position of a point on the open page, for placing HTML controls over the drawing. */
   project(x: number, y: number, z: number) { const v = new Vector3(x, y, z).project(this.camera); return { x: (v.x + 1) / 2 * this.width, y: (1 - v.y) / 2 * this.height }; }

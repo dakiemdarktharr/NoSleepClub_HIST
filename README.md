@@ -19,7 +19,7 @@ The UI brand is **Nếp Phố**. The existing GitHub repository, Vercel URL, roo
 
 ## Interface
 
-The walk is a pop-up book. *Nếp* is also the Vietnamese word for a fold, so every page is a sheet that folds. Scrolling turns the page: the landmark lying flat in the crease stands up, the scooters ride on, and a pleated leaflet with the photo, the story and the notes opens under it. The [design notes](docs/design-indochine.md) record the rules.
+The walk is a pop-up book. *Nếp* is also the Vietnamese word for a fold, so every page is a sheet that folds. Scrolling moves from page to page: as a page arrives its landmark stands up from the crease, the scooters ride in, and a pleated leaflet with the photo, the story and the notes opens over it. What has opened stays open in both directions; it only leaves by scrolling off the screen. The [design notes](docs/design-indochine.md) record the rules.
 
 | Address | View |
 | --- | --- |
@@ -30,7 +30,7 @@ The walk is a pop-up book. *Nếp* is also the Vietnamese word for a fold, so ev
 
 There is no entry screen: English is the default and the other five languages are in the header and in **Menu**. Links shared before this version still work: `/?tour=…` opens the walk and `/?room=…` opens the camera with that room.
 
-[stage.ts](src/book/stage.ts) draws the book with [three.js](https://threejs.org/) (MIT licence). The buildings are vector drawings in [art.ts](src/book/art.ts), extruded into thin card when the page opens, so there are no model files to download. A pop-up is folded with one matrix per page that keeps every point's distance along both sheets, which is how a real parallel fold shuts flat. The scene renders only while something moves. The post office clock shows the time in Ho Chi Minh City. Without WebGL the pages use the still pictures in `public/book/`; with reduced motion the book turns with the scroll and nothing moves by itself.
+[stage.ts](src/book/stage.ts) draws the book with [three.js](https://threejs.org/) (MIT licence). The buildings are vector drawings in [art.ts](src/book/art.ts), extruded into thin card when the page opens, so there are no model files to download. A pop-up is folded with one matrix per group of cut-outs that keeps every point's distance along both sheets, which is how a real parallel fold shuts flat. The scene renders only while something moves. The post office clock shows the time in Ho Chi Minh City. Without WebGL the pages use the still pictures in `public/book/`; with reduced motion every page is already standing and nothing moves by itself.
 
 ## Published walk architecture
 

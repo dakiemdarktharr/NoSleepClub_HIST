@@ -47,15 +47,15 @@ main{padding-top:var(--head)}
 
 /* The book: one pinned stage, leaflets passing over it */
 .book{position:relative}
-.stage{position:sticky;top:var(--head);height:var(--stage);overflow:hidden;background:#243b32;--crease:.62}
+.stage{position:sticky;top:var(--head);height:var(--stage);overflow:hidden;background:#243b32}
 .stage canvas{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;opacity:0;transition:opacity .2s}.book[data-drawn=live] canvas{opacity:1}
-.stage:before{content:'';position:absolute;inset:calc(var(--crease)*100% + 24px) 0 0;background:var(--paper)}
-.still{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;object-position:50% 62%;pointer-events:none;animation:appear .3s}@keyframes appear{from{opacity:0}}
-.face{position:absolute;inset:0;pointer-events:none}.face button{pointer-events:auto}
+.face:before{content:'';position:absolute;inset:calc(var(--crease)*100% + 24px) 0 0;background:var(--paper)}
+.still{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;object-position:50% 62%;pointer-events:none;translate:0 calc(var(--lift)*var(--stage))}
+.face{position:absolute;top:0;left:0;width:100%;height:100%;pointer-events:none;background:#243b32;--crease:.62;--lift:0}.stop-post-office{background:#8e3e34}.stop-cathedral{background:#a9bba6}.stop-palace{background:#c99b49}.face button{pointer-events:auto}
 .face:not(:first-child){visibility:hidden}
 .face h1,.face h2{position:absolute;left:var(--edge);top:clamp(16px,3.4svh,40px)}
 .cover h1{color:var(--paper-light);font-size:min(9.2vw,12.8svh);line-height:.96;white-space:nowrap}.cover h1 span{display:block}
-.stop-face h2{font-size:min(7.8vw,13.6svh);line-height:.96;max-width:5.6em;color:var(--paper-light)}
+.stop-face h2{translate:0 calc(var(--lift)*var(--stage));font-size:min(7.8vw,13.6svh);line-height:.96;max-width:5.6em;color:var(--paper-light)}
 .stop-cathedral h2{color:var(--ink)}.stop-palace h2{color:var(--ink)}
 /* Controls sit above the drawing, headlines behind it */
 .stage canvas,.still{z-index:1}.tags,.cover-foot,.last-face .stop-list,.last-foot,.offline-note{z-index:2}.face{isolation:auto}
@@ -73,9 +73,9 @@ main{padding-top:var(--head)}
 .last-foot{position:absolute;inset:auto var(--edge) clamp(16px,3svh,28px);display:flex;align-items:center;justify-content:space-between;gap:24px}.last-actions{display:flex;flex-wrap:wrap;gap:12px}.last-foot p{font-size:var(--small);color:var(--soft)}
 .offline-note{position:absolute;top:0;left:0;right:0;padding:8px var(--edge);background:var(--ochre);font-size:var(--small)}
 .flow{position:relative;z-index:3;margin-top:calc(var(--stage)*-1);pointer-events:none;overflow-x:clip}
-.turn{height:calc(var(--stage)*.95)}.stop-flow{padding-top:calc(var(--stage)*1.05 - 104px)}.last-flow{height:calc(100lvh - var(--head) + 4px)}
+.turn{height:var(--stage)}.flow>:not(:first-child)>.turn,.flow>.turn{margin-top:calc(var(--stage)*-1)}.stop-flow{padding-bottom:48px;padding-top:calc(var(--stage)*1.05 - 104px)}.last-flow{height:calc(100lvh - var(--head) + 4px)}
 .leaflet{pointer-events:auto;width:min(1320px,100% - 2*var(--edge));margin:0 auto;display:grid;grid-template-columns:1.1fr .94fr 1.36fr .92fr;perspective:2200px;perspective-origin:50% 30%;filter:drop-shadow(0 14px 16px #1c2e2738)}
-.pleat{position:relative;background:var(--paper-light);padding:28px 24px;display:flex;flex-direction:column;gap:12px;min-width:0;will-change:transform;backface-visibility:visible}
+.pleat{position:relative;background:var(--paper-light);padding:28px 24px;display:flex;flex-direction:column;gap:12px;min-width:0}
 .pleat:nth-child(even){background:#f1ead9}
 .pleat:after{content:'';position:absolute;inset:0;pointer-events:none;background:#1c2e27;opacity:var(--shade,0)}
 .pleat:before{content:'';position:absolute;inset:0 auto 0 0;width:22px;pointer-events:none;background:linear-gradient(90deg,#1c2e2724,transparent)}.pleat:nth-child(even):before{background:linear-gradient(90deg,#1c2e271a,#fff8 40%,transparent)}.pleat:first-child:before{display:none}

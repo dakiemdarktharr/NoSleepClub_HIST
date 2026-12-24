@@ -7,7 +7,7 @@ import { tourText } from './copy';
 import type { TourAction, TourState } from './state';
 import ReadAloud from './ReadAloud';
 import { WALK_END } from '../route';
-import type { PaperBook } from '../book/stage';
+import type { PaperBook, Pose } from '../book/stage';
 
 const ENDS = TOUR_SITES.length + 1; // cover, one spread per stop, last page
 const clamp = (value: number, min = 0, max = 1) => Math.min(max, Math.max(min, value));
@@ -15,7 +15,7 @@ const mix = (a: number, b: number, t: number) => a + (b - a) * t;
 export const spreadOf = (stop: string | null) => stop === WALK_END ? ENDS : stop ? TOUR_SITES.findIndex(site => site.id === stop) + 1 : 0;
 const stopOf = (index: number) => index === 0 ? null : index === ENDS ? WALK_END : TOUR_SITES[index - 1].id;
 const calm = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
-const BACKS = ['#243b32', '#8e3e34', '#a9bba6', '#c99b49', '#243b32'];
+const CREASE = .62;
 
 type Props = { state: TourState; dispatch: Dispatch<TourAction>; persisted: boolean; active: boolean; stop: string | null; scrolled: boolean; onStop: (stop: string | null) => void; onMap: (site: TourSite | null) => void; onCamera: () => void; onShare: () => void };
 export default function Book({ state, dispatch, persisted, active, stop, scrolled, onStop, onMap, onCamera, onShare }: Props) {
@@ -27,7 +27,13 @@ export default function Book({ state, dispatch, persisted, active, stop, scrolle
   const complete = state.phase === 'complete', begun = state.phase !== 'overview' || state.completed.length > 0;
   useEffect(() => { const update = () => setOnline(navigator.onLine); addEventListener('online', update); addEventListener('offline', update); return () => { removeEventListener('online', update); removeEventListener('offline', update); }; }, []);
 
-  // Scroll is the only clock: it turns leaves, moves the crease, unfolds leaflets and drives the riders.
+  // The pages pass like sheets: each face moves with the drawing on it.
+  const lay = useCallback(({ progress, creases }: Pick<Pose, 'progress' | 'creases'>) => faces.current.forEach((face, i) => {
+    if (!face) return;
+    const away = i - progress, seen = Math.abs(away) < .999; face.style.visibility = seen ? 'visible' : 'hidden'; if (!seen) return;
+    face.style.top = away * 100 + '%'; face.style.setProperty('--crease', String(creases[i])); face.style.setProperty('--lift', String(creases[i] - CREASE));
+  }), []);
+  // Scrolling moves the pages and opens what comes into view. Nothing that has opened folds back.
   const measure = useCallback(() => {
     if (!activeNow.current || !root.current) return;
     const starts = [0, ...turns.current.map(turn => turn ? turn.offsetTop + turn.offsetHeight : 0)], end = root.current.offsetHeight;
@@ -39,24 +45,14 @@ export default function Book({ state, dispatch, persisted, active, stop, scrolle
     const y = scrollY, view = innerHeight; let progress = 0; saved.current = y;
     const at = starts.filter(start => y >= start).length - 1; place.current = { width: innerWidth, index: at, part: (y - starts[at]) / Math.max(1, (starts[at + 1] ?? end) - starts[at]) };
     for (const turn of turns.current) if (turn) progress += clamp((y - turn.offsetTop) / turn.offsetHeight);
-    const nearest = Math.round(progress), base = starts[nearest];
-    let crease = .62;
-    leaflets.current.forEach((sheet, i) => {
-      if (!sheet) return;
-      const box = sheet.getBoundingClientRect(), open = clamp((view - box.top) / Math.min(view * .62, box.height * .8));
-      unfold(sheet, open);
-      if (i + 1 === nearest) crease = mix(.62, innerWidth < 760 ? .3 : .4, clamp((view * .86 - box.top) / (view * .5)) * clamp((box.bottom - view * .1) / (view * .45)));
+    const nearest = Math.round(progress), narrow = innerWidth < 760;
+    const creases = starts.map((_, i) => {
+      const sheet = i > 0 && i < ENDS ? leaflets.current[i - 1] : null; if (!sheet) return CREASE;
+      unfold(sheet); return mix(CREASE, narrow ? .3 : .4, clamp((y - starts[i] - 4) / (view * .45)));
     });
-    faces.current.forEach((face, i) => {
-      if (!face) return;
-      const gone = clamp(Math.abs(progress - i) / (innerWidth < 760 ? .2 : .3)), sheet = i > 0 && i < ENDS ? leaflets.current[i - 1]?.getBoundingClientRect() : null;
-      const covered = sheet ? clamp((view * .74 - sheet.top) / (view * .22)) * clamp((sheet.bottom - view * .08) / (view * .12)) : 0, shown = (1 - gone) * (1 - covered);
-      face.style.opacity = String(shown); face.style.visibility = shown < .02 ? 'hidden' : 'visible';
-    });
-    book.current?.set({ progress, crease, ride: (y - base) / view, ...pointer.current });
-    if (!book.current) { stage.current!.style.backgroundColor = BACKS[nearest]; stage.current!.style.setProperty('--crease', '.62'); }
+    if (book.current) book.current.set({ progress, creases, rides: starts.map(start => (y - start) / view), ...pointer.current }); else lay({ progress, creases });
     if (nearest !== spreadNow.current) { spreadNow.current = nearest; setSpread(nearest); onStop(stopOf(nearest)); }
-  }, [onStop]);
+  }, [onStop, lay]);
 
   useEffect(() => {
     let dead = false, instance: PaperBook | null = null; const host = canvas.current!;
@@ -64,9 +60,8 @@ export default function Book({ state, dispatch, persisted, active, stop, scrolle
     void import('../book/stage').then(async ({ PaperBook }) => {
       if (dead) return;
       instance = new PaperBook(host, calm());
-      instance.onBack = color => { stage.current!.style.backgroundColor = color; };
       instance.onReady = () => { if (!dead) setDrawn('live'); };
-      instance.onFrame = pose => { stage.current!.style.setProperty('--crease', String(pose.crease)); if (pose.progress < .02) placeTags(instance!, tags.current); };
+      instance.onFrame = pose => { lay(pose); if (pose.progress < .02) placeTags(instance!, tags.current); };
       book.current = instance; measure(); await instance.start();
     }).catch(() => { instance?.dispose(); book.current = null; if (!dead) { setDrawn('still'); measure(); } });
     const lost = (event: Event) => { event.preventDefault(); if (!dead) setDrawn('still'); };
@@ -110,15 +105,16 @@ export default function Book({ state, dispatch, persisted, active, stop, scrolle
   }
   const names = useMemo(() => TOUR_SITES.map(site => site[state.language].name), [state.language]);
   const face = (index: number) => ({ ref: (node: HTMLElement | null) => { faces.current[index] = node; }, inert: spread !== index });
+  const still = (index: number) => drawn === 'still' && <img className="still" src={`/book/${innerWidth / innerHeight < .82 ? 'n' : ''}${index}.webp`} alt=""/>;
   return <div className="book" ref={root} data-drawn={drawn}>
     <div className="stage" ref={stage}>
-      <header className="face cover" {...face(0)}>
+      <header className="face cover" {...face(0)}>{still(0)}
         <h1><span>{t('titleLead')}</span> <span>{t('city')}</span></h1>
         <ol className="tags">{TOUR_SITES.map((site, i) => <li key={site.id}><button ref={node => { tags.current[i] = node; }} onClick={() => turnTo(i + 1)}><b>{state.completed.includes(site.id) ? <Icon name="check" size={16}/> : i + 1}</b><span lang={state.language}>{names[i]}</span></button></li>)}</ol>
         <div className="cover-foot"><p>{text('pitch')}</p><button className="primary" onClick={begin}>{text(begun && !complete ? 'resume' : 'start')}</button><span className="walk-length">{text('length')}</span></div>
       </header>
-      {TOUR_SITES.map((site, i) => <div className={`face stop-face stop-${site.id}`} key={site.id} {...face(i + 1)}><h2 id={'stop-' + site.id} lang={state.language}>{names[i]}</h2></div>)}
-      <div className="face last-face" {...face(ENDS)}>
+      {TOUR_SITES.map((site, i) => <div className={`face stop-face stop-${site.id}`} key={site.id} {...face(i + 1)}>{still(i + 1)}<h2 id={'stop-' + site.id} lang={state.language}>{names[i]}</h2></div>)}
+      <div className="face last-face" {...face(ENDS)}>{still(ENDS)}
         <h2 tabIndex={-1}>{complete ? text('summary') : text('left')}</h2>
         <ul className="stop-list">{TOUR_SITES.map((site, i) => { const done = state.completed.includes(site.id); return <li key={site.id}><button aria-label={`${names[i]}. ${text(done ? 'completed' : 'remaining')}`} onClick={() => turnTo(i + 1)}><b>{done ? <Icon name="check" size={16}/> : i + 1}</b><span lang={state.language}>{names[i]}</span></button></li>; })}</ul>
         <div className="last-foot">
@@ -126,7 +122,6 @@ export default function Book({ state, dispatch, persisted, active, stop, scrolle
           <p role="status">{text(persisted ? 'saved' : 'notSaved')}</p>
         </div>
       </div>
-      {drawn === 'still' && <img className="still" src={`/book/${innerWidth / innerHeight < .82 ? 'n' : ''}${spread}.webp`} alt="" key={spread}/>}
       <canvas ref={canvas} aria-hidden="true"/>
       {!online && <p className="offline-note" role="status">{text('offline')}</p>}
     </div>
@@ -156,16 +151,20 @@ function Leaflet({ site, index, state, dispatch, active, bind, onMap, onCamera, 
       <button className="primary done" onClick={onDone}>{done && <Icon name="check" size={20}/>}<span>{text('done')}</span></button></section>
   </article>;
 }
-/** Zigzag a strip of pleats: each keeps its real width while the strip shortens, like a folded map. */
-function unfold(sheet: HTMLElement, open: number) {
-  const pleats = [...sheet.children] as HTMLElement[];
-  if (open >= .999 && innerWidth >= 760 || calm()) { for (const pleat of pleats) { pleat.style.transform = ''; pleat.style.setProperty('--shade', '0'); } return; }
+/** Zigzag a strip of pleats open as it arrives, like a folded map. Each pleat keeps its widest opening. */
+const opened = new WeakMap<HTMLElement, number>();
+const widest = (element: HTMLElement, open: number) => { const most = Math.max(open, opened.get(element) || 0); opened.set(element, most); return most; };
+function unfold(sheet: HTMLElement) {
+  const pleats = [...sheet.children] as HTMLElement[], { top, height } = sheet.getBoundingClientRect(), view = innerHeight;
+  const flat = (pleat: HTMLElement) => { pleat.style.transform = ''; pleat.style.setProperty('--shade', '0'); };
+  const open = widest(sheet, clamp((view - top) / Math.min(view * .62, height * .8)));
+  if (calm()) { pleats.forEach(flat); return; }
   if (innerWidth < 760) {
     // One pleat below the other: each opens from its own crease as it arrives.
-    const top = sheet.getBoundingClientRect().top;
-    pleats.forEach((pleat, i) => { const shut = 1 - clamp((innerHeight - top - pleat.offsetTop) / (innerHeight * .34)); pleat.style.transformOrigin = '50% 0'; pleat.style.transform = shut ? `rotateX(${(i % 2 ? 1 : -1) * shut * 42}deg)` : ''; pleat.style.setProperty('--shade', String(shut * .3)); });
+    pleats.forEach((pleat, i) => { const shut = 1 - widest(pleat, clamp((view - top - pleat.offsetTop) / (view * .34))); if (!shut) { flat(pleat); return; } pleat.style.transformOrigin = '50% 0'; pleat.style.transform = `rotateX(${(i % 2 ? 1 : -1) * shut * 42}deg)`; pleat.style.setProperty('--shade', String(shut * .3)); });
     return;
   }
+  if (open >= .999) { pleats.forEach(flat); return; }
   const eased = 1 - Math.pow(1 - open, 2.2), angle = (1 - eased) * 1.16;
   let x = 0, z = 0;
   pleats.forEach((pleat, i) => {

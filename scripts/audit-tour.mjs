@@ -271,7 +271,22 @@ const coverTags = [[390,844],[1440,1000]].map(([width,height]) => async browser 
     assert.deepEqual(errors, []); report.checks.push(`Cover tag arrives at its stop ${width}x${height}`);
   } finally { await context.close(); }
 });
-await pool([fullWalk, ...matrix, ...deepLinks, savedPrivateRoom, ...roomLinks, blockedStorage, ...coverTags]);
+// What has opened stays open: scrolling back up must not fold a leaflet or bring a page back shut.
+const staysOpen = [[390,844],[1440,1000]].map(([width,height]) => async browser => {
+  const context = await browser.newContext({ viewport: { width,height } });
+  try {
+    const page = await context.newPage(), { errors } = watch(page); await open(page);
+    const shape = () => leaflet(page, 'post-office').evaluate(sheet => [...sheet.children].map(pleat => pleat.style.transform).join('|'));
+    const start = await page.evaluate(() => { const turn = document.querySelector('.turn'); return turn.offsetTop + turn.offsetHeight; });
+    const to = async y => { await page.evaluate(y => scrollTo({ top: y, behavior: 'instant' }), y); await settled(page); };
+    await to(start); assert.match(await shape(), /rotate/, 'The leaflet does not start folded');
+    const end = await page.evaluate(() => { const sheet = document.querySelector('.leaflet').getBoundingClientRect(); return scrollY + sheet.bottom - innerHeight; });
+    await to(end); assert.equal(await shape(), '|||', 'The leaflet did not open');
+    await to(start); assert.equal(await shape(), '|||', 'The leaflet folded back on the way up');
+    assert.deepEqual(errors, []); report.checks.push(`Opened pages stay open in both directions ${width}x${height}`);
+  } finally { await context.close(); }
+});
+await pool([fullWalk, ...staysOpen, ...matrix, ...deepLinks, savedPrivateRoom, ...roomLinks, blockedStorage, ...coverTags]);
 if (loaded === deepLinks.length) report.checks.push('Every address loads and reloads directly without room API or permission prompts');
 if (joined === roomLinks.length) report.checks.push('Old room links, with and without a key in the fragment, open the camera with that room');
 if (!report.failures.length) assert.equal(report.matrix.length, 24);
