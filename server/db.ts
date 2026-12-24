@@ -11,6 +11,7 @@ export function database() {
       db.collection('workspaces').createIndex({ roomId: 1 }, { unique: true }),
       db.collection('footages').createIndex({ footageId: 1 }, { unique: true }),
       db.collection('footages').createIndex({ roomId: 1, createdAt: -1 }),
+      db.collection('footages').createIndex({ status: 1, createdAt: 1 }),
       db.collection('chunks').createIndex({ footageId: 1, n: 1 }, { unique: true }),
       db.collection('frames').createIndex({ footageId: 1, n: 1 }, { unique: true }),
       db.collection('limits').createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 }),
