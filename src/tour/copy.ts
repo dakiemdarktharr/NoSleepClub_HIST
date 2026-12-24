@@ -43,6 +43,8 @@ const copy = {
   mainNav: ['Main', '주 메뉴', '主导航', 'メイン', 'Главное меню', 'Điều hướng chính'],
   menu: ['Menu', '메뉴', '菜单', 'メニュー', 'Меню', 'Menu'],
   teach: ['Teach a place', '장소 가르치기', '教会相机认地点', '場所を教える', 'Обучить месту', 'Dạy nơi mới'],
+  unsaved: ['This clip is not saved yet.', '이 영상은 아직 저장되지 않았습니다.', '这段视频尚未保存。', 'この動画はまだ保存されていません。', 'Это видео ещё не сохранено.', 'Video này chưa được lưu.'],
+  keepEditing: ['Keep the clip', '영상 유지', '保留视频', '動画を残す', 'Оставить видео', 'Giữ lại video'],
   leaveTeach: ['Back to the walk', '산책으로 돌아가기', '返回漫步', '散策に戻る', 'Назад к прогулке', 'Về chuyến dạo'],
   left: ['Still to see', '남은 곳', '尚未参观', 'まだ見ていない場所', 'Осталось посмотреть', 'Còn chưa ghé'],
   openMap: ['Open the map', '지도 열기', '打开地图', '地図を開く', 'Открыть карту', 'Mở bản đồ'],

@@ -18,22 +18,25 @@ try {
    const loop=()=>{if(track.readyState==='ended')return;draw();requestAnimationFrame(loop);};requestAnimationFrame(loop);return stream;
   }});
  });
- await page.goto((process.env.AUDIT_URL||'http://127.0.0.1:5173')+'/?tour=central-architecture-v1');await page.locator('.language-en').click();
- await page.locator('#view-tour.is-active').waitFor();
+ await page.goto((process.env.AUDIT_URL||'http://127.0.0.1:5173')+'/?tour=central-architecture-v1');assert.equal(await page.locator('.language-select').inputValue(),'en');
+ // Changing view: wait for the new address and for the fold screen to clear.
+ const view=async path=>{await page.waitForFunction(path=>location.pathname===path&&getComputedStyle(document.querySelector('.fold-screen')).visibility==='hidden',path);};
+ const camera=async()=>{await page.locator('.bottom-nav a[href="/camera"]').click();await view('/camera');await page.locator('.camera-start').click();await page.locator('.camera-topline').waitFor();};
  const checks=[];
  for(const [id,name]of[['post-office','Central Post Office'],['cathedral','Notre Dame Cathedral'],['palace','Independence Palace']]){
   await page.evaluate(id=>{window.fixtureSite=id;},id);
-  await page.locator('#view-tab-camera').click(); await page.waitForTimeout(500); await page.locator('.camera-start').click();
+  await camera();
   await page.waitForFunction(name=>document.querySelector('.recognition-result.matched strong')?.textContent===name,name,{timeout:90000});
-  await page.locator('.recognized-story').click(); await page.waitForTimeout(500);
-  assert.equal(await page.locator('.tour-story h1').innerText(),name);
+  await page.locator('.recognized-story').click(); await view('/walk/'+id);
+  await page.waitForFunction(id=>document.querySelector('.stop-'+id)?.inert===false,id);
+  assert.equal(await page.locator('#stop-'+id).innerText(),name);
   const state=await page.evaluate(()=>JSON.parse(localStorage.getItem('nep-pho-tour-v1')));
   assert.equal(state.current,id);assert.equal(state.completed.length,0,'Camera fabricated a completed visit');
   assert.ok(await page.evaluate(()=>window.fixtureTracks.every(track=>track.readyState==='ended')));
   checks.push(id+': real model match → correct sourced story; camera stopped; no visit recorded');
  }
- await page.evaluate(()=>{window.fixtureSite='blank';});await page.locator('#view-tab-camera').click();await page.waitForTimeout(500);await page.locator('.camera-start').click();await page.waitForTimeout(3000);
+ await page.evaluate(()=>{window.fixtureSite='blank';});await camera();await page.waitForTimeout(3000);
  assert.equal(await page.locator('.recognition-result strong').innerText(),'...');assert.equal(await page.locator('.recognized-story').count(),0);
- await page.locator('#view-tab-tour').click();await page.waitForTimeout(500);assert.deepEqual(errors,[]);
+ await page.locator('.bottom-nav a[href="/"]').click();await view('/walk/palace');assert.ok(await page.evaluate(()=>window.fixtureTracks.every(track=>track.readyState==='ended')));assert.deepEqual(errors,[]);
  checks.push('Blank scene remains unknown with no content shortcut');console.log(JSON.stringify({checks,errors},null,2));
 }finally{await browser.close();}

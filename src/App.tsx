@@ -18,7 +18,12 @@ import { roomSite, siteById, TOUR_SITES, TOUR_ID, tourPlace, type TourSite } fro
 import { tourText } from './tour/copy';
 import { publicReferenceModel } from './tour/publicModel';
 import type { TourRouteRequest } from './maps/MapsPanel';
-const MapsPanel = lazy(() => import('./maps/MapsPanel'));
+// The map code is not kept for offline use, so opening /map without a connection says so instead of failing.
+const MapsPanel = lazy(() => import('./maps/MapsPanel').catch(() => ({ default: MapsMissing })));
+function MapsMissing(_: { tourRequest: TourRouteRequest | null }) {
+  const { t, locale } = useLocale();
+  return <div className="map-loading"><p role="alert">{tourText(locale, 'offline')}</p><button className="primary" onClick={() => location.reload()}>{t('retry')}</button></div>;
+}
 
 type Draft = { blob: Blob; frames: Feature[]; captured: CapturedFrame[]; duration: number; cover: string; savedId?: string };
 const emptyPrediction: Prediction = { label: null, reason: 'Chờ camera và mẫu tham chiếu', similarity: 0, inliers: 0 };
@@ -46,6 +51,7 @@ export default function App() {
   const [qualityLabel, setQualityLabel] = useState('Camera chưa bật');
   const [prediction, setPrediction] = useState<Prediction>(emptyPrediction);
   const [draft, setDraft] = useState<Draft | null>(null);
+  const [leaving, setLeaving] = useState(false);
   const [label, setLabel] = useState('');
   const [siteId, setSiteId] = useState('');
   const [useRoom, setUseRoom] = useState(() => !!room && !new URLSearchParams(location.search).has('tour'));
@@ -101,7 +107,7 @@ export default function App() {
   async function ensureVision() {
     if (!initialization.current) {
       vision.current = new Vision(setStatus);
-      initialization.current = vision.current.request<void>('init').then(() => { setModelReady(true); setStatus('Bộ nhận diện đã sẵn sàng.'); }).catch(error => { initialization.current = null; vision.current?.close(); vision.current = null; throw error; });
+      initialization.current = vision.current.request<void>('init').then(() => { setModelReady(true); setStatus('Bộ nhận diện đã sẵn sàng.'); }).catch(error => { initialization.current = null; vision.current?.close(); vision.current = null; console.error(error); throw new Error('Chưa tải được bộ nhận diện. Kiểm tra kết nối rồi thử lại.'); });
     }
     return initialization.current;
   }
@@ -174,7 +180,7 @@ export default function App() {
   }, [view, locked, libraryOpen, mapsVisited, locale, go, fold]);
   // The browser's Back button changes the view too, so everything a view needs hangs on the route itself.
   useEffect(() => {
-    setError(''); stopCamera();
+    setError(''); setLibraryOpen(false); setShowQR(false); stopCamera();
     if (view === 'maps') setMapsVisited(true);
     if (view === 'studio') {
       sourceIsRoom.current = true; setUseRoom(true); setStatus('Quay một video 5 giây để dạy khu vực.');
@@ -361,7 +367,7 @@ export default function App() {
       const trained = await prepareClassifier(target, clips, true);
       preparation.current = Promise.resolve(trained);
       setError('');
-      setDraft(null); setStatus(`Đã huấn luyện ${trained.classes.filter(item => !item.background).length} khu vực. Mở Camera để thử ngay.`);
+      setDraft(null); setLeaving(false); setStatus(`Đã huấn luyện ${trained.classes.filter(item => !item.background).length} khu vực. Mở Camera để thử ngay.`);
     } catch (error) { fail(error); } finally { setBusy(false); }
   }
   async function removeFootage(item: Footage) {
@@ -416,6 +422,8 @@ export default function App() {
     catch (error) { fail(error); }
   }
 
+  function dropDraft() { setDraft(null); setLeaving(false); setError(''); setStatus('Quay 5 giây, rồi đặt tên khu vực.'); }
+
   const links: { to: Route; label: string; icon: 'book' | 'camera' | 'map' }[] = [
     { to: { view: 'walk', stop: null }, label: tourText(locale, 'tour'), icon: 'book' }, { to: { view: 'camera', stop: null }, label: t('camera'), icon: 'camera' }, { to: { view: 'maps', stop: null }, label: t('maps'), icon: 'map' },
   ];
@@ -433,7 +441,7 @@ export default function App() {
         <div className="header-end"><LanguageSelect onChange={value => tour.dispatch({ type: 'language', language: value === 'vi' ? 'vi' : 'en' })}/><button className="menu-button" disabled={locked} aria-haspopup="dialog" onClick={() => setLibraryOpen(true)}><Icon name="menu" size={20}/><span>{mode === 'dev' ? t('library') : tourText(locale, 'menu')}</span></button></div>
       </header>
       <main>
-        <section className="walk-view" hidden={view !== 'walk'}><Book state={tour.state} dispatch={tour.dispatch} persisted={tour.persisted} active={view === 'walk'} stop={route.stop} onStop={onStop} onMap={mapStop} onShare={shareWalk} onCamera={() => { sourceIsRoom.current = false; setUseRoom(false); changeView({ view: 'camera', stop: null }); }}/></section>
+        <section className="walk-view" hidden={view !== 'walk'}><Book state={tour.state} dispatch={tour.dispatch} persisted={tour.persisted} active={view === 'walk'} stop={route.stop} scrolled={!!route.scrolled} onStop={onStop} onMap={mapStop} onShare={shareWalk} onCamera={() => { sourceIsRoom.current = false; setUseRoom(false); changeView({ view: 'camera', stop: null }); }}/></section>
         <section className="camera-view" hidden={view !== 'camera' && view !== 'studio'} aria-label={t('cameraRegion')}>
           <div ref={viewfinder} className={`viewfinder ${recording ? 'recording' : ''}`}>
             <video ref={video} autoPlay muted playsInline hidden={!camera}/>
@@ -451,7 +459,7 @@ export default function App() {
         <section className="map-view" hidden={view !== 'maps'}>{mapsVisited && <Suspense fallback={<div className="map-loading" role="status">{t('openingMaps')}</div>}><MapsPanel tourRequest={tourRoute}/></Suspense>}</section>
       </main>
       {nav('bottom-nav')}
-      {error && !libraryOpen && !draft && !showQR && <div className={`error-toast ${camera ? 'over-camera' : ''}`} role="alert"><span>{m(error)}</span><button className="icon-button" aria-label={t('closeError')} onClick={() => setError('')}><Icon name="close"/></button></div>}
+      {error && !libraryOpen && !draft && !showQR && <div className={`error-toast ${view === 'camera' || view === 'studio' ? camera ? 'over-camera' : 'over-start' : ''}`} role="alert"><span>{m(error)}</span><button className="icon-button" aria-label={t('closeError')} onClick={() => setError('')}><Icon name="close"/></button></div>}
     </div>
     {libraryOpen && <Modal title={mode === 'dev' ? t('library') : tourText(locale, 'menu')} drawer onClose={() => setLibraryOpen(false)} locked={busy}>
       {mode === 'user' && <div className="menu-links"><button onClick={shareWalk}><Icon name="qr"/><span>{tourText(locale, 'share')}</span></button><button onClick={() => changeView({ view: 'studio', stop: null })}><Icon name="record"/><span>{tourText(locale, 'teach')}</span></button></div>}
@@ -467,7 +475,8 @@ export default function App() {
       {error && <p className="warning" role="alert">{m(error)}</p>}
       <a className="source-link" href="https://github.com/dakiemdarktharr/NoSleepClub_HIST" target="_blank" rel="noreferrer">{t('sourceCode')}</a>
     </Modal>}
-    {draft && <Modal title={t('namePlace')} onClose={() => { setDraft(null); setError(''); }} locked={busy}>
+    {draft && <Modal title={t('namePlace')} onClose={() => { if (draft.savedId) dropDraft(); else setLeaving(true); }} locked={busy}>
+      {leaving && <div className="warning leaving" role="alert"><p>{tourText(locale, 'unsaved')}</p><div className="modal-actions"><button autoFocus onClick={() => setLeaving(false)}>{tourText(locale, 'keepEditing')}</button><button onClick={dropDraft}>{t('discardVideo')}</button></div></div>}
       <p className="draft-meta">{seconds(draft.duration)} / {sizeText(draft.blob.size)} / {t('clearFrames', {n: draft.captured.length})}</p>
       <form onSubmit={event => void submitFootage(event)} className="draft-form"><label htmlFor="place-name">{t('placeName')}</label><input autoFocus id="place-name" onInvalid={event=>event.currentTarget.setCustomValidity(t('requiredName'))} placeholder={t('deskExample')} maxLength={80} value={label} onChange={event => {event.currentTarget.setCustomValidity('');setLabel(event.target.value);}} required disabled={busy || !!draft.savedId}/>
         <label htmlFor="linked-site">{tourText(locale, 'bindSite')}</label><select id="linked-site" value={siteId} disabled={busy || !!draft.savedId || background} onChange={event => setSiteId(event.target.value)}><option value="">{tourText(locale, 'none')}</option>{TOUR_SITES.map(site => <option key={site.id} value={site.id}>{site[tour.state.language].name}</option>)}</select>
@@ -476,7 +485,7 @@ export default function App() {
         {!draft.captured.length && <p className="warning">{t('noClearFrames')}</p>}
         <button className="primary wide" disabled={busy || !label.trim() || !draft.captured.length || draft.blob.size > MAX_VIDEO_BYTES}>{busy ? <><i className="spinner"/>{t('learning')}</> : draft.savedId ? t('retryTrain') : t('saveTrain')}</button>
       </form>
-      <div className="modal-actions"><button disabled={busy} onClick={() => saveBlob(draft.blob, `footage.${draft.blob.type.includes('mp4') ? 'mp4' : 'webm'}`)}>{t('downloadVideo')}</button><button disabled={busy} onClick={() => { setDraft(null); setError(''); }}>{draft.savedId ? t('close') : t('discardVideo')}</button></div>
+      <div className="modal-actions"><button disabled={busy} onClick={() => saveBlob(draft.blob, `footage.${draft.blob.type.includes('mp4') ? 'mp4' : 'webm'}`)}>{t('downloadVideo')}</button><button disabled={busy} onClick={dropDraft}>{draft.savedId ? t('close') : t('discardVideo')}</button></div>
       {busy && <p className="training-status" role="status">{m(status)}</p>}{error && <p className="warning" role="alert">{m(error)}</p>}
     </Modal>}
     {showQR && <Modal title={qrTarget === 'tour' ? tourText(locale, 'share') : room ? t('shareReferences') : t('openApp')} onClose={() => setShowQR(false)}><p>{qrTarget === 'tour' ? tourText(locale, 'intro') : t('qrHint')}</p>{qrImage && <img className="qr-image" src={qrImage} alt={t('qrAlt')}/>}<input aria-label={qrTarget === 'tour' ? tourText(locale, 'share') : t('roomLink')} readOnly value={link} onFocus={event => event.currentTarget.select()}/><div className="qr-actions"><button disabled={!navigator.clipboard} onClick={() => { navigator.clipboard?.writeText(link).then(() => setLinkCopied(true)).catch(fail); }}>{t('copyLink')}</button><button disabled={!qrImage} onClick={() => { const a = document.createElement('a'); a.href = qrImage; a.download = BRAND_FILE + '-QR.png'; a.click(); }}>{t('downloadQR')}</button></div>{linkCopied && <p role="status">{m('Đã sao chép link.')}</p>}{error && <p className="warning" role="alert">{m(error)}</p>}</Modal>}

@@ -17,22 +17,29 @@ const stopOf = (index: number) => index === 0 ? null : index === ENDS ? WALK_END
 const calm = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
 const BACKS = ['#243b32', '#8e3e34', '#a9bba6', '#c99b49', '#243b32'];
 
-type Props = { state: TourState; dispatch: Dispatch<TourAction>; persisted: boolean; active: boolean; stop: string | null; onStop: (stop: string | null) => void; onMap: (site: TourSite | null) => void; onCamera: () => void; onShare: () => void };
-export default function Book({ state, dispatch, persisted, active, stop, onStop, onMap, onCamera, onShare }: Props) {
+type Props = { state: TourState; dispatch: Dispatch<TourAction>; persisted: boolean; active: boolean; stop: string | null; scrolled: boolean; onStop: (stop: string | null) => void; onMap: (site: TourSite | null) => void; onCamera: () => void; onShare: () => void };
+export default function Book({ state, dispatch, persisted, active, stop, scrolled, onStop, onMap, onCamera, onShare }: Props) {
   const { t, locale } = useLocale(), text = (key: Parameters<typeof tourText>[1]) => tourText(locale, key);
   const root = useRef<HTMLDivElement>(null), stage = useRef<HTMLDivElement>(null), canvas = useRef<HTMLCanvasElement>(null), book = useRef<PaperBook | null>(null);
   const turns = useRef<(HTMLDivElement | null)[]>([]), leaflets = useRef<(HTMLElement | null)[]>([]), faces = useRef<(HTMLElement | null)[]>([]), tags = useRef<(HTMLButtonElement | null)[]>([]);
   const [spread, setSpread] = useState(() => spreadOf(stop)), [drawn, setDrawn] = useState<'waiting' | 'live' | 'still'>('waiting'), [restart, setRestart] = useState(false), [online, setOnline] = useState(navigator.onLine);
-  const spreadNow = useRef(spread), activeNow = useRef(active), saved = useRef<number | null>(null), pointer = useRef({ lean: 0, look: 0 }); activeNow.current = active;
+  const spreadNow = useRef(spread), activeNow = useRef(active), saved = useRef<number | null>(null), pointer = useRef({ lean: 0, look: 0 }), arriving = useRef<number | null>(null), place = useRef({ width: innerWidth, index: 0, part: 0 }); activeNow.current = active;
   const complete = state.phase === 'complete', begun = state.phase !== 'overview' || state.completed.length > 0;
   useEffect(() => { const update = () => setOnline(navigator.onLine); addEventListener('online', update); addEventListener('offline', update); return () => { removeEventListener('online', update); removeEventListener('offline', update); }; }, []);
 
   // Scroll is the only clock: it turns leaves, moves the crease, unfolds leaflets and drives the riders.
   const measure = useCallback(() => {
     if (!activeNow.current || !root.current) return;
+    const starts = [0, ...turns.current.map(turn => turn ? turn.offsetTop + turn.offsetHeight : 0)], end = root.current.offsetHeight;
+    // Turning the phone or resizing changes every length: keep the reader at the same part of the same page.
+    if (innerWidth !== place.current.width) {
+      const { index, part } = place.current, from = starts[index]; place.current.width = innerWidth;
+      scrollTo({ top: from + part * ((starts[index + 1] ?? end) - from), behavior: 'instant' });
+    }
     const y = scrollY, view = innerHeight; let progress = 0; saved.current = y;
+    const at = starts.filter(start => y >= start).length - 1; place.current = { width: innerWidth, index: at, part: (y - starts[at]) / Math.max(1, (starts[at + 1] ?? end) - starts[at]) };
     for (const turn of turns.current) if (turn) progress += clamp((y - turn.offsetTop) / turn.offsetHeight);
-    const nearest = Math.round(progress), base = nearest === 0 ? 0 : turns.current[nearest - 1]!.offsetTop + turns.current[nearest - 1]!.offsetHeight;
+    const nearest = Math.round(progress), base = starts[nearest];
     let crease = .62;
     leaflets.current.forEach((sheet, i) => {
       if (!sheet) return;
@@ -46,9 +53,8 @@ export default function Book({ state, dispatch, persisted, active, stop, onStop,
       const covered = sheet ? clamp((view * .74 - sheet.top) / (view * .22)) * clamp((sheet.bottom - view * .08) / (view * .12)) : 0, shown = (1 - gone) * (1 - covered);
       face.style.opacity = String(shown); face.style.visibility = shown < .02 ? 'hidden' : 'visible';
     });
-    stage.current!.style.setProperty('--crease', String(crease));
     book.current?.set({ progress, crease, ride: (y - base) / view, ...pointer.current });
-    if (!book.current) stage.current!.style.backgroundColor = BACKS[nearest];
+    if (!book.current) { stage.current!.style.backgroundColor = BACKS[nearest]; stage.current!.style.setProperty('--crease', '.62'); }
     if (nearest !== spreadNow.current) { spreadNow.current = nearest; setSpread(nearest); onStop(stopOf(nearest)); }
   }, [onStop]);
 
@@ -60,7 +66,7 @@ export default function Book({ state, dispatch, persisted, active, stop, onStop,
       instance = new PaperBook(host, calm());
       instance.onBack = color => { stage.current!.style.backgroundColor = color; };
       instance.onReady = () => { if (!dead) setDrawn('live'); };
-      instance.onFrame = pose => { if (pose.progress < .02) placeTags(instance!, tags.current); };
+      instance.onFrame = pose => { stage.current!.style.setProperty('--crease', String(pose.crease)); if (pose.progress < .02) placeTags(instance!, tags.current); };
       book.current = instance; measure(); await instance.start();
     }).catch(() => { instance?.dispose(); book.current = null; if (!dead) { setDrawn('still'); measure(); } });
     const lost = (event: Event) => { event.preventDefault(); if (!dead) setDrawn('still'); };
@@ -78,15 +84,20 @@ export default function Book({ state, dispatch, persisted, active, stop, onStop,
   }, [measure]);
 
   const topOf = (index: number) => { const turn = index > 0 ? turns.current[index - 1] : null; return turn ? turn.offsetTop + turn.offsetHeight + 2 : 0; };
-  const turnTo = useCallback((index: number, jump = false) => { scrollTo({ top: topOf(index), behavior: jump || calm() ? 'instant' : 'smooth' }); }, []);
+  const turnTo = useCallback((index: number, jump = false) => { arriving.current = jump ? null : index; scrollTo({ top: topOf(index), behavior: jump || calm() ? 'instant' : 'smooth' }); }, []);
   // Leaving the walk hides it; coming back restores the exact place unless a stop was asked for.
   useLayoutEffect(() => {
     if (!active) { book.current?.show(false); return; }
-    const wanted = spreadOf(stop), place = saved.current;
-    if (place !== null && wanted === spreadNow.current) scrollTo({ top: place, behavior: 'instant' }); else turnTo(wanted, true);
+    const wanted = spreadOf(stop), left = saved.current;
+    if (left !== null && wanted === spreadNow.current && place.current.width === innerWidth) scrollTo({ top: left, behavior: 'instant' }); else turnTo(wanted, true);
     book.current?.resize(); book.current?.show(true); measure();
   }, [active]);
-  useEffect(() => { if (active && spreadOf(stop) !== spreadNow.current) turnTo(spreadOf(stop)); }, [stop]);
+  useEffect(() => { if (active && !scrolled && spreadOf(stop) !== spreadNow.current) turnTo(spreadOf(stop)); }, [stop, scrolled]);
+  // A button that turned pages leaves the keyboard on the page it opened.
+  useEffect(() => {
+    if (arriving.current !== spread) return; arriving.current = null;
+    (spread === 0 ? root.current!.querySelector<HTMLElement>('.cover-foot .primary') : spread === ENDS ? root.current!.querySelector<HTMLElement>('.last-face h2') : leaflets.current[spread - 1])?.focus({ preventScroll: true });
+  }, [spread]);
 
   function begin() {
     const next = complete ? TOUR_SITES[0].id : state.current; dispatch({ type: 'open', siteId: next }); turnTo(spreadOf(next));
@@ -108,7 +119,7 @@ export default function Book({ state, dispatch, persisted, active, stop, onStop,
       </header>
       {TOUR_SITES.map((site, i) => <div className={`face stop-face stop-${site.id}`} key={site.id} {...face(i + 1)}><h2 id={'stop-' + site.id} lang={state.language}>{names[i]}</h2></div>)}
       <div className="face last-face" {...face(ENDS)}>
-        <h2>{complete ? text('summary') : text('left')}</h2>
+        <h2 tabIndex={-1}>{complete ? text('summary') : text('left')}</h2>
         <ul className="stop-list">{TOUR_SITES.map((site, i) => { const done = state.completed.includes(site.id); return <li key={site.id}><button aria-label={`${names[i]}. ${text(done ? 'completed' : 'remaining')}`} onClick={() => turnTo(i + 1)}><b>{done ? <Icon name="check" size={16}/> : i + 1}</b><span lang={state.language}>{names[i]}</span></button></li>; })}</ul>
         <div className="last-foot">
           <div className="last-actions"><button className="primary" onClick={() => onMap(null)}><Icon name="map" size={20}/><span>{text('openMap')}</span></button><button onClick={onShare}><Icon name="qr" size={20}/><span>{text('share')}</span></button>{state.completed.length > 0 && <button onClick={() => setRestart(true)}><span>{text('restart')}</span></button>}</div>
@@ -131,7 +142,7 @@ export default function Book({ state, dispatch, persisted, active, stop, onStop,
 }
 function Leaflet({ site, index, state, dispatch, active, bind, onMap, onCamera, onDone }: { site: TourSite; index: number; state: TourState; dispatch: Dispatch<TourAction>; active: boolean; bind: (node: HTMLElement | null) => void; onMap: (site: TourSite) => void; onCamera: () => void; onDone: () => void }) {
   const { locale } = useLocale(), text = (key: Parameters<typeof tourText>[1]) => tourText(locale, key), copy = site[state.language], lang = state.language, done = state.completed.includes(site.id);
-  return <article className="leaflet" ref={bind} aria-labelledby={'stop-' + site.id} data-site={site.id} style={{ '--n': index } as CSSProperties}>
+  return <article className="leaflet" ref={bind} tabIndex={-1} aria-labelledby={'stop-' + site.id} data-site={site.id} style={{ '--n': index } as CSSProperties}>
     <figure className="pleat photo"><img src={site.image} alt={copy.name} width="960" height="640" loading="lazy" decoding="async"/><figcaption>{text('credit')}, {site.photo.year}. {site.photo.author}, <a href={site.photo.licenseUrl} target="_blank" rel="noreferrer">{site.photo.license}</a>, <a href={site.photo.url} target="_blank" rel="noreferrer">Wikimedia Commons</a>.</figcaption></figure>
     <section className="pleat look"><h3>{text('look')}</h3><p lang={lang}>{copy.look}</p>
       <div className="look-actions"><button onClick={() => onMap(site)}><Icon name="walk" size={20}/><span>{text('directions')}</span></button><button onClick={onCamera}><Icon name="camera" size={20}/><span>{text('scan')}</span></button></div></section>
@@ -165,6 +176,6 @@ function unfold(sheet: HTMLElement, open: number) {
 }
 const TAG_AT = [[-5.35, 5.35], [.1, 5.35], [5.6, 5.35]];
 function placeTags(book: PaperBook, tags: (HTMLElement | null)[]) {
-  if (innerWidth < 760) { tags.forEach(tag => { if (tag) tag.style.left = ''; }); return; }
+  if (innerWidth < 760 || innerHeight <= 520) { tags.forEach(tag => { if (tag) tag.style.left = ''; }); return; }
   tags.forEach((tag, i) => { if (tag) tag.style.left = book.project(TAG_AT[i][0], 0, TAG_AT[i][1]).x + 'px'; });
 }

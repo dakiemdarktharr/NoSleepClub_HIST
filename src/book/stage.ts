@@ -45,7 +45,8 @@ export class PaperBook {
     this.leaf.material[0].side = 0; this.leaf.material[1].side = 1; this.leaf.renderOrder = -2; this.scene.add(this.leaf);
     const rim = new Mesh(new PlaneGeometry(WIDE, .09), new MeshBasicMaterial({ color: '#f8f3e8', side: DoubleSide })); this.rim = rim; rim.matrixAutoUpdate = false; this.scene.add(rim);
     for (let i = 0; i < 2; i++) {
-      const floor = new Mesh(plane, new MeshBasicMaterial({ side: DoubleSide })); floor.renderOrder = -3; this.floors.push(floor); this.scene.add(floor);
+      const floor = new Mesh(plane, new MeshBasicMaterial({ side: DoubleSide })); floor.renderOrder = -3; floor.material.visible = i > 0; // CSS paints the open page's plain paper; only its pavement is drawn here
+      this.floors.push(floor); this.scene.add(floor);
     }
     for (let i = 0; i < 4; i++) {
       const shade = new Mesh(plane, new ShadowMaterial({ color: '#16241d', opacity: .3, side: DoubleSide, depthWrite: false })); shade.receiveShadow = true; shade.renderOrder = -1; this.shades.push(shade); this.scene.add(shade);
@@ -176,7 +177,7 @@ export class PaperBook {
       for (const rider of riders) rider.mesh.position.x = rider.x + rider.way * (i === index ? now.ride : now.ride - 1.2) * 1.5;
     }
     this.leaf.visible = turning; const long = this.narrow ? SHEET * 2 : SHEET, stretch = new Matrix4().makeScale(1, long, 1);
-    this.leaf.matrix.copy(flat(leaf, 0)).multiply(stretch); this.rim.visible = turning; this.rim.matrix.copy(flat(leaf, 0)); this.rim.matrix.setPosition(leaf.clone().multiplyScalar(long));
+    this.leaf.matrix.copy(flat(leaf, 0)).multiply(stretch); this.rim.visible = turning && fall < .97; this.rim.matrix.copy(flat(leaf, 0)); this.rim.matrix.setPosition(leaf.clone().multiplyScalar(long));
     const shade = .74 + .26 * Math.abs(Math.cos(fall * Math.PI));
     this.leaf.material[0].color.set(SPREADS[index].back).multiplyScalar(shade);
     const next = SPREADS[Math.min(last, index + 1)];
@@ -191,7 +192,7 @@ export class PaperBook {
     this.onBack(turning ? next.back : SPREADS[index].back);
     // Fit the widest pop-up to the window; the crease line stays where the page asks for it.
     const aspect = this.width / this.height, wide = this.narrow ? 9.2 : Math.max(SPREADS[index].width, 11.5), tan = Math.tan(this.camera.fov * Math.PI / 360);
-    const need = Math.max(wide / (2 * tan * aspect), this.narrow ? 0 : 24), tilt = .33;
+    const need = Math.max(wide / (2 * tan * aspect), this.narrow ? 0 : this.height < 420 ? 31 : 24), tilt = .33;
     this.camera.aspect = aspect; this.camera.position.set(look * 1.5, Math.sin(tilt) * need, Math.cos(tilt) * need + 1.5); this.camera.lookAt(look * .25, 0, 0);
     this.camera.setViewOffset(this.width, this.height, 0, (.5 - crease) * this.height, this.width, this.height);
     this.camera.updateProjectionMatrix(); this.renderer.render(this.scene, this.camera); this.onFrame(this.now);
