@@ -181,7 +181,8 @@ const fullWalk = async browser => {
   await page.locator('.route-summary').waitFor();
   const firstLeg = requests.find(request => request.action === 'maps.route');
   assert.equal(firstLeg.origin.id, 'tour:post-office'); assert.equal(firstLeg.destination.id, 'tour:cathedral'); assert.equal(firstLeg.mode, 'walk');
-  assert.ok(await page.locator('.tour-map-context').isVisible());
+  assert.match(await page.locator('.collapsed-route').innerText(), /Bưu điện Trung tâm[^]*Nhà thờ Đức Bà/, 'The planned start is not named');
+  assert.match(await page.locator('.route-footnote').innerText(), /OpenStreetMap/);
   await page.goBack(); await atStop(page, 'cathedral');
   await page.goForward(); await view(page, '/map');
   assert.ok(await page.locator('.route-summary').isVisible());

@@ -12,7 +12,7 @@ export const SPREADS: Spread[] = [
   ] : [
     { pieces: [cloud(8.3, 4.6, .2, .95), cloud(6.9, 3.2, .3, .6)] },
     { pieces: [tree(-8.6, 1.1, 1), tree(-2.35, .9, .92, INKS.leafLight), tree(2.5, .9, .98), tree(8.7, 1.2, 1.02, INKS.leafLight), tree(-10.4, 1.6, .9, INKS.leafLight), tree(10.5, 1.5, .92)] },
-    { pieces: postOffice, x: -5.35, z: .5, s: .5 }, { pieces: cathedral, x: .1, z: .4, s: .64 }, { pieces: palace, x: 5.6, z: .6, s: .49 },
+    { pieces: postOffice, x: -5.35, z: .5, s: .5 }, { pieces: cathedral, x: .1, z: .4, s: .61 }, { pieces: palace, x: 5.6, z: .6, s: .49 },
     { pieces: [lamp(-2.35, 3.1, .8), lamp(2.45, 3.1, .8), scooter(-3.4, 3.9, '#e8d9bd', .8), cyclo(1.2, 4, .8), scooter(4.2, 3.7, '#5b7f8c', .75, true), tree(-8.3, 3.4, .46), tree(8.6, 3.5, .5)] },
   ] },
   { id: 'post-office', paved: true, back: INKS.red, floor: INKS.paper, width: 14, groups: narrow => [
