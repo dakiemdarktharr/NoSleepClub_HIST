@@ -1,0 +1,170 @@
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type Dispatch } from 'react';
+import { useLocale } from '../i18n';
+import Icon from '../ui/Icon';
+import Modal from '../ui/Modal';
+import { REVIEWED_AT, TOUR_SITES, type GuideLanguage, type TourSite } from './content';
+import { tourText } from './copy';
+import type { TourAction, TourState } from './state';
+import ReadAloud from './ReadAloud';
+import { WALK_END } from '../route';
+import type { PaperBook } from '../book/stage';
+
+const ENDS = TOUR_SITES.length + 1; // cover, one spread per stop, last page
+const clamp = (value: number, min = 0, max = 1) => Math.min(max, Math.max(min, value));
+const mix = (a: number, b: number, t: number) => a + (b - a) * t;
+export const spreadOf = (stop: string | null) => stop === WALK_END ? ENDS : stop ? TOUR_SITES.findIndex(site => site.id === stop) + 1 : 0;
+const stopOf = (index: number) => index === 0 ? null : index === ENDS ? WALK_END : TOUR_SITES[index - 1].id;
+const calm = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
+const BACKS = ['#243b32', '#8e3e34', '#a9bba6', '#c99b49', '#243b32'];
+
+type Props = { state: TourState; dispatch: Dispatch<TourAction>; persisted: boolean; active: boolean; stop: string | null; onStop: (stop: string | null) => void; onMap: (site: TourSite | null) => void; onCamera: () => void; onShare: () => void };
+export default function Book({ state, dispatch, persisted, active, stop, onStop, onMap, onCamera, onShare }: Props) {
+  const { t, locale } = useLocale(), text = (key: Parameters<typeof tourText>[1]) => tourText(locale, key);
+  const root = useRef<HTMLDivElement>(null), stage = useRef<HTMLDivElement>(null), canvas = useRef<HTMLCanvasElement>(null), book = useRef<PaperBook | null>(null);
+  const turns = useRef<(HTMLDivElement | null)[]>([]), leaflets = useRef<(HTMLElement | null)[]>([]), faces = useRef<(HTMLElement | null)[]>([]), tags = useRef<(HTMLButtonElement | null)[]>([]);
+  const [spread, setSpread] = useState(() => spreadOf(stop)), [drawn, setDrawn] = useState<'waiting' | 'live' | 'still'>('waiting'), [restart, setRestart] = useState(false), [online, setOnline] = useState(navigator.onLine);
+  const spreadNow = useRef(spread), activeNow = useRef(active), saved = useRef<number | null>(null), pointer = useRef({ lean: 0, look: 0 }); activeNow.current = active;
+  const complete = state.phase === 'complete', begun = state.phase !== 'overview' || state.completed.length > 0;
+  useEffect(() => { const update = () => setOnline(navigator.onLine); addEventListener('online', update); addEventListener('offline', update); return () => { removeEventListener('online', update); removeEventListener('offline', update); }; }, []);
+
+  // Scroll is the only clock: it turns leaves, moves the crease, unfolds leaflets and drives the riders.
+  const measure = useCallback(() => {
+    if (!activeNow.current || !root.current) return;
+    const y = scrollY, view = innerHeight; let progress = 0; saved.current = y;
+    for (const turn of turns.current) if (turn) progress += clamp((y - turn.offsetTop) / turn.offsetHeight);
+    const nearest = Math.round(progress), base = nearest === 0 ? 0 : turns.current[nearest - 1]!.offsetTop + turns.current[nearest - 1]!.offsetHeight;
+    let crease = .62;
+    leaflets.current.forEach((sheet, i) => {
+      if (!sheet) return;
+      const box = sheet.getBoundingClientRect(), open = clamp((view - box.top) / Math.min(view * .62, box.height * .8));
+      unfold(sheet, open);
+      if (i + 1 === nearest) crease = mix(.62, innerWidth < 760 ? .3 : .4, clamp((view * .86 - box.top) / (view * .5)) * clamp((box.bottom - view * .1) / (view * .45)));
+    });
+    faces.current.forEach((face, i) => {
+      if (!face) return;
+      const gone = clamp(Math.abs(progress - i) / (innerWidth < 760 ? .2 : .3)), sheet = i > 0 && i < ENDS ? leaflets.current[i - 1]?.getBoundingClientRect() : null;
+      const covered = sheet ? clamp((view * .74 - sheet.top) / (view * .22)) * clamp((sheet.bottom - view * .08) / (view * .12)) : 0, shown = (1 - gone) * (1 - covered);
+      face.style.opacity = String(shown); face.style.visibility = shown < .02 ? 'hidden' : 'visible';
+    });
+    stage.current!.style.setProperty('--crease', String(crease));
+    book.current?.set({ progress, crease, ride: (y - base) / view, ...pointer.current });
+    if (!book.current) stage.current!.style.backgroundColor = BACKS[nearest];
+    if (nearest !== spreadNow.current) { spreadNow.current = nearest; setSpread(nearest); onStop(stopOf(nearest)); }
+  }, [onStop]);
+
+  useEffect(() => {
+    let dead = false, instance: PaperBook | null = null; const host = canvas.current!;
+    if (!host) return;
+    void import('../book/stage').then(async ({ PaperBook }) => {
+      if (dead) return;
+      instance = new PaperBook(host, calm());
+      instance.onBack = color => { stage.current!.style.backgroundColor = color; };
+      instance.onReady = () => { if (!dead) setDrawn('live'); };
+      instance.onFrame = pose => { if (pose.progress < .02) placeTags(instance!, tags.current); };
+      book.current = instance; measure(); await instance.start();
+    }).catch(() => { instance?.dispose(); book.current = null; if (!dead) { setDrawn('still'); measure(); } });
+    const lost = (event: Event) => { event.preventDefault(); if (!dead) setDrawn('still'); };
+    const found = () => { if (!dead) setDrawn('live'); };
+    host.addEventListener('webglcontextlost', lost); host.addEventListener('webglcontextrestored', found);
+    return () => { dead = true; host.removeEventListener('webglcontextlost', lost); host.removeEventListener('webglcontextrestored', found); instance?.dispose(); book.current = null; };
+  }, []);
+  useEffect(() => {
+    const resize = () => { book.current?.resize(); measure(); };
+    const move = (event: PointerEvent) => { if (event.pointerType !== 'mouse' || calm()) return; pointer.current = { look: event.clientX / innerWidth * 2 - 1, lean: clamp(event.clientY / innerHeight) }; if (activeNow.current) book.current?.set(pointer.current); };
+    const hidden = () => book.current?.show(activeNow.current && !document.hidden);
+    addEventListener('scroll', measure, { passive: true }); addEventListener('resize', resize); addEventListener('pointermove', move, { passive: true }); document.addEventListener('visibilitychange', hidden);
+    const observer = new ResizeObserver(measure); observer.observe(root.current!);
+    return () => { removeEventListener('scroll', measure); removeEventListener('resize', resize); removeEventListener('pointermove', move); document.removeEventListener('visibilitychange', hidden); observer.disconnect(); };
+  }, [measure]);
+
+  const topOf = (index: number) => { const turn = index > 0 ? turns.current[index - 1] : null; return turn ? turn.offsetTop + turn.offsetHeight + 2 : 0; };
+  const turnTo = useCallback((index: number, jump = false) => { scrollTo({ top: topOf(index), behavior: jump || calm() ? 'instant' : 'smooth' }); }, []);
+  // Leaving the walk hides it; coming back restores the exact place unless a stop was asked for.
+  useLayoutEffect(() => {
+    if (!active) { book.current?.show(false); return; }
+    const wanted = spreadOf(stop), place = saved.current;
+    if (place !== null && wanted === spreadNow.current) scrollTo({ top: place, behavior: 'instant' }); else turnTo(wanted, true);
+    book.current?.resize(); book.current?.show(true); measure();
+  }, [active]);
+  useEffect(() => { if (active && spreadOf(stop) !== spreadNow.current) turnTo(spreadOf(stop)); }, [stop]);
+
+  function begin() {
+    const next = complete ? TOUR_SITES[0].id : state.current; dispatch({ type: 'open', siteId: next }); turnTo(spreadOf(next));
+  }
+  function finish(site: TourSite) {
+    dispatch({ type: 'open', siteId: site.id }); dispatch({ type: 'completeStop' });
+    const done = new Set([...state.completed, site.id]), index = TOUR_SITES.indexOf(site);
+    const next = [...TOUR_SITES.slice(index + 1), ...TOUR_SITES.slice(0, index)].find(item => !done.has(item.id));
+    turnTo(next ? spreadOf(next.id) : ENDS);
+  }
+  const names = useMemo(() => TOUR_SITES.map(site => site[state.language].name), [state.language]);
+  const face = (index: number) => ({ ref: (node: HTMLElement | null) => { faces.current[index] = node; }, inert: spread !== index });
+  return <div className="book" ref={root} data-drawn={drawn}>
+    <div className="stage" ref={stage}>
+      <header className="face cover" {...face(0)}>
+        <h1><span>{t('titleLead')}</span> <span>{t('city')}</span></h1>
+        <ol className="tags">{TOUR_SITES.map((site, i) => <li key={site.id}><button ref={node => { tags.current[i] = node; }} onClick={() => turnTo(i + 1)}><b>{state.completed.includes(site.id) ? <Icon name="check" size={16}/> : i + 1}</b><span lang={state.language}>{names[i]}</span></button></li>)}</ol>
+        <div className="cover-foot"><p>{text('pitch')}</p><button className="primary" onClick={begin}>{text(begun && !complete ? 'resume' : 'start')}</button><span className="walk-length">{text('length')}</span></div>
+      </header>
+      {TOUR_SITES.map((site, i) => <div className={`face stop-face stop-${site.id}`} key={site.id} {...face(i + 1)}><h2 id={'stop-' + site.id} lang={state.language}>{names[i]}</h2></div>)}
+      <div className="face last-face" {...face(ENDS)}>
+        <h2>{complete ? text('summary') : text('left')}</h2>
+        <ul className="stop-list">{TOUR_SITES.map((site, i) => { const done = state.completed.includes(site.id); return <li key={site.id}><button aria-label={`${names[i]}. ${text(done ? 'completed' : 'remaining')}`} onClick={() => turnTo(i + 1)}><b>{done ? <Icon name="check" size={16}/> : i + 1}</b><span lang={state.language}>{names[i]}</span></button></li>; })}</ul>
+        <div className="last-foot">
+          <div className="last-actions"><button className="primary" onClick={() => onMap(null)}><Icon name="map" size={20}/><span>{text('openMap')}</span></button><button onClick={onShare}><Icon name="qr" size={20}/><span>{text('share')}</span></button>{state.completed.length > 0 && <button onClick={() => setRestart(true)}><span>{text('restart')}</span></button>}</div>
+          <p role="status">{text(persisted ? 'saved' : 'notSaved')}</p>
+        </div>
+      </div>
+      {drawn === 'still' && <img className="still" src={`/book/${innerWidth / innerHeight < .82 ? 'n' : ''}${spread}.webp`} alt="" key={spread}/>}
+      <canvas ref={canvas} aria-hidden="true"/>
+      {!online && <p className="offline-note" role="status">{text('offline')}</p>}
+    </div>
+    <div className="flow">
+      {TOUR_SITES.map((site, i) => <div key={site.id}>
+        <div className="turn" ref={node => { turns.current[i] = node; }}/>
+        <div className="stop-flow"><Leaflet site={site} index={i} state={state} dispatch={dispatch} active={active && spread === i + 1} bind={node => { leaflets.current[i] = node; }} onMap={onMap} onCamera={onCamera} onDone={() => finish(site)}/></div>
+      </div>)}
+      <div className="turn" ref={node => { turns.current[TOUR_SITES.length] = node; }}/><div className="last-flow"/>
+    </div>
+    {restart && <Modal title={text('restart')} onClose={() => setRestart(false)}><p>{text('confirm')}</p><button className="primary wide" onClick={() => { dispatch({ type: 'restart' }); setRestart(false); turnTo(0); }}>{text('restart')}</button></Modal>}
+  </div>;
+}
+function Leaflet({ site, index, state, dispatch, active, bind, onMap, onCamera, onDone }: { site: TourSite; index: number; state: TourState; dispatch: Dispatch<TourAction>; active: boolean; bind: (node: HTMLElement | null) => void; onMap: (site: TourSite) => void; onCamera: () => void; onDone: () => void }) {
+  const { locale } = useLocale(), text = (key: Parameters<typeof tourText>[1]) => tourText(locale, key), copy = site[state.language], lang = state.language, done = state.completed.includes(site.id);
+  return <article className="leaflet" ref={bind} aria-labelledby={'stop-' + site.id} data-site={site.id} style={{ '--n': index } as CSSProperties}>
+    <figure className="pleat photo"><img src={site.image} alt={copy.name} width="960" height="640" loading="lazy" decoding="async"/><figcaption>{text('credit')}, {site.photo.year}. {site.photo.author}, <a href={site.photo.licenseUrl} target="_blank" rel="noreferrer">{site.photo.license}</a>, <a href={site.photo.url} target="_blank" rel="noreferrer">Wikimedia Commons</a>.</figcaption></figure>
+    <section className="pleat look"><h3>{text('look')}</h3><p lang={lang}>{copy.look}</p>
+      <div className="look-actions"><button onClick={() => onMap(site)}><Icon name="walk" size={20}/><span>{text('directions')}</span></button><button onClick={onCamera}><Icon name="camera" size={20}/><span>{text('scan')}</span></button></div></section>
+    <section className="pleat story"><h3 lang={lang}>{copy.subtitle}</h3>
+      <div lang={lang}>{copy.paragraphs.map((paragraph, i) => <p key={i}>{paragraph} <a className="citation" href={site.sources[Math.min(i, site.sources.length - 1)].url} target="_blank" rel="noreferrer" aria-label={`${text('sources')} ${i + 1}`}>[{i + 1}]</a></p>)}</div>
+      <ReadAloud text={copy.paragraphs.join(' ')} language={lang} active={active}/></section>
+    <section className="pleat notes">
+      <div className="guide-language"><label htmlFor={'guide-language-' + site.id}>{text('guideLanguage')}</label><select id={'guide-language-' + site.id} value={lang} onChange={event => dispatch({ type: 'language', language: event.target.value as GuideLanguage })}><option value="en">English</option><option value="vi">Tiếng Việt</option></select></div>
+      <p lang={lang}>{copy.access}</p>
+      <details><summary>{text('sources')}</summary><ul>{site.sources.map(source => <li key={source.url}><a href={source.url} target="_blank" rel="noreferrer">{source.title}</a></li>)}</ul><p>{text('reviewed')}: <time dateTime={REVIEWED_AT}>{REVIEWED_AT}</time></p></details>
+      <button className="primary done" onClick={onDone}>{done && <Icon name="check" size={20}/>}<span>{text('done')}</span></button></section>
+  </article>;
+}
+/** Zigzag a strip of pleats: each keeps its real width while the strip shortens, like a folded map. */
+function unfold(sheet: HTMLElement, open: number) {
+  const pleats = [...sheet.children] as HTMLElement[];
+  if (open >= .999 && innerWidth >= 760 || calm()) { for (const pleat of pleats) { pleat.style.transform = ''; pleat.style.setProperty('--shade', '0'); } return; }
+  if (innerWidth < 760) {
+    // One pleat below the other: each opens from its own crease as it arrives.
+    const top = sheet.getBoundingClientRect().top;
+    pleats.forEach((pleat, i) => { const shut = 1 - clamp((innerHeight - top - pleat.offsetTop) / (innerHeight * .34)); pleat.style.transformOrigin = '50% 0'; pleat.style.transform = shut ? `rotateX(${(i % 2 ? 1 : -1) * shut * 42}deg)` : ''; pleat.style.setProperty('--shade', String(shut * .3)); });
+    return;
+  }
+  const eased = 1 - Math.pow(1 - open, 2.2), angle = (1 - eased) * 1.16;
+  let x = 0, z = 0;
+  pleats.forEach((pleat, i) => {
+    const way = i % 2 ? 1 : -1; pleat.style.setProperty('--shade', String((i % 2 ? .34 : .1) * (1 - eased)));
+    pleat.style.transformOrigin = '0 50%'; pleat.style.transform = `translate3d(${x - pleat.offsetLeft}px,0,${z}px) rotateY(${way * angle}rad)`;
+    x += pleat.offsetWidth * Math.cos(angle); z -= way * pleat.offsetWidth * Math.sin(angle);
+  });
+}
+const TAG_AT = [[-5.35, 5.35], [.1, 5.35], [5.6, 5.35]];
+function placeTags(book: PaperBook, tags: (HTMLElement | null)[]) {
+  if (innerWidth < 760) { tags.forEach(tag => { if (tag) tag.style.left = ''; }); return; }
+  tags.forEach((tag, i) => { if (tag) tag.style.left = book.project(TAG_AT[i][0], 0, TAG_AT[i][1]).x + 'px'; });
+}

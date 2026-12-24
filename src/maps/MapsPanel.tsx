@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { rpc } from '../client';
 import Icon from '../ui/Icon';
-import { useButtonMotion } from '../ui/Motion';
 import { distance } from './geo';
 import MapCanvas, { type MapHandle } from './MapCanvas';
 import { verifyJourney } from './verifyJourney';
@@ -32,7 +31,6 @@ export default function MapsPanel({ tourRequest }: { tourRequest?: TourRouteRequ
   const points = useRef({ origin, destination }); points.current = { origin, destination };
   const worker = useRef<Worker | null>(null), sequence = useRef(0), generation = useRef(0), mounted = useRef(true);
   const pending = useRef(new Map<number, { resolve: (journey: Journey | null) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> }>());
-  useButtonMotion(`${mode}:${collapsed}:${busy}:${results.length}:${!!road}:${!!journey}:${expanded}`);
   function displayPlace(point:Place):Place {
     const preset=LANDMARKS.find(item=>item.id===point.id);
     const pinned = point.id.startsWith('pin:') ? Object.values(points.current).find(value => value?.id === point.id) : null;

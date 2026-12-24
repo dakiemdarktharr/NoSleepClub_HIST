@@ -1,23 +1,30 @@
-# Hướng thiết kế HIST
+# Hướng thiết kế Nếp Phố
 
-Brief: màn đầu chỉ User / Dev; camera là nội dung chính; bản đồ có hai ô địa điểm, ba phương tiện, kết quả rõ ràng trên mobile. Giao diện lấy cảm hứng từ ảnh hoa văn gạch bông, đường mây/rồng và báo Sài Gòn người dùng cung cấp. Không đưa các ảnh clipboard vào repo public.
+## Ý tưởng
 
-## Tokens và bố cục
+"Nếp" vừa là nếp sống, vừa là nếp gấp. Cả trang là một cuốn sách giấy dựng: ba công trình là ba trang, và mọi thứ chuyển động bằng cách **gấp**.
 
-- Giấy ngà `#ede5d3`, giấy sáng `#f8f3e8`, mực xanh `#243b32`, đỏ sơn son `#8e3e34`, nét đồng `#9c8852`, chữ phụ `#6b7165`.
-- Phudu 600/700 cho tít báo và nhãn nơi chốn; Be Vietnam Pro 400/600 cho thao tác, ô nhập và hướng dẫn. Các subset Latin / Vietnamese được đóng gói cùng app, không gọi font từ bên thứ ba.
-- Màn đầu: masthead, một tít chuyển chữ, đúng hai nút. Không footer liên kết, QR, dải thông số hay mô tả tính năng ở đây.
-- User / Dev: thanh công cụ hẹp, camera lớn, thao tác chính đặt ngay trên viewfinder. Thư viện và QR trong drawer. Bản đồ dùng canvas lớn, một search sheet và một route sheet; form thu gọn sau khi có đường đi.
-- Hoa văn là vector gốc, không phải scan lại các mẫu tham khảo. Lồng đèn, đường mây/rồng và cảnh mực chỉ dùng ở màn mở đầu / placeholder; không chèn họa tiết lên video đang nhận diện hoặc làm mờ bản đồ.
+- **Sách:** nếp gấp nằm ngang màn hình. Phía trên là cảnh giấy dựng, phía dưới là vỉa hè gạch bông. Cuộn trang để lật; công trình xẹp phẳng rồi dựng lên.
+- **Tờ gấp:** ảnh, gợi ý quan sát, câu chuyện và ghi chú nằm trên một tờ giấy xếp nếp, mở ra khi cuộn tới.
+- **Chuyển trang:** bình phong năm nếp mang con rồng do chủ dự án vẽ.
+- **Hộp thoại, menu, thẻ kết quả:** mở quanh một cạnh giấy, không phóng to hay trượt mờ.
 
-## Rà các dấu hiệu thiết kế rập khuôn
+## Tokens
 
-Đã bỏ các thẻ vai trò dài, icon-box trang trí, nhiều đoạn giới thiệu cùng nghĩa, bảng công cụ cạnh video, nền xanh công nghệ và hệ card bo tròn đồng loạt. Dùng đường kẻ và bố cục báo vì brief yêu cầu báo cũ, không đặt số thứ tự trang trí hoặc nhãn viết hoa trên mọi khối. Không có phần trăm “tự tin” giả hoặc slogan thay cho trạng thái thao tác.
+- Giấy ngà `#ede5d3`, giấy sáng `#f8f3e8`, mực xanh `#243b32`, đỏ sơn son `#8e3e34`, nét đồng `#9c8852`. Mỗi trang sách có một màu nền: mực, đỏ, lục `#a9bba6`, vàng `#c99b49`, mực.
+- Một họ chữ: Noto Serif Variable. Tít dùng độ rộng 62,5% và độ đậm 900; chữ đọc dùng độ rộng thường. Các subset được đóng gói cùng app, không gọi font từ bên thứ ba.
+- Góc vuông ở mọi nơi vì giấy cắt không bo góc. Chỉ nút quay video và vòng chờ là hình tròn.
+- Bốn cỡ chữ: 13, 16, 20, 28 px, cộng một cỡ tít cho mỗi trang.
 
-Các thông tin có giá trị vẫn giữ: đang quay, frame rõ, lỗi và cách thử lại, trạng thái huấn luyện, khu vực đã xác nhận, trạm lên/xuống, số xe và chiều tuyến. Thông tin kỹ thuật / kiểm thử được mở khi cần.
+## Giữ và bỏ
+
+Giữ: tên, màu, con rồng, gạch bông, chữ serif báo cũ, ảnh và nguồn ảnh. Thay: cổng chọn ngôn ngữ, màn chọn vai trò User / Dev, máy đánh chữ và hiệu ứng iris. Tiếng Anh là mặc định; các tiếng khác nằm ở đầu trang.
+
+Không đặt họa tiết lên video đang nhận diện hoặc lên bản đồ. Không có phần trăm "tự tin" giả. Thông tin kỹ thuật và kiểm thử chỉ mở khi cần.
 
 ## Chuyển động
 
-Tham khảo [typewriter](https://motion.dev/examples/js-typewriter-change-content), [hover](https://motion.dev/examples/svelte-hover), [press](https://motion.dev/examples/svelte-press), [iris từ click](https://motion.dev/examples/js-curtains-iris-click), [stagger wipe](https://motion.dev/examples/react-curtains-stagger-wipe). Link stagger-wipe JavaScript trong brief không truy cập được lúc khảo sát; dùng mô tả cùng hiệu ứng ở ví dụ React. Không sao chép source Motion+ trả phí; iris/wipe/typewriter là code gốc. Hover và press dùng API Motion công khai, có xử lý pointer/keyboard. `prefers-reduced-motion` bỏ chuyển động và giữ thao tác đầy đủ.
-
-UI UX Designer được dùng cho phân cấp, trạng thái, mobile và motion; frontend-design dùng để tự phê bình các mặc định rập khuôn theo đúng brief. [Concept Canva](https://canva.link/k4owrsn9esxxn5t) là tài liệu tham khảo thiết kế, không phải app đã triển khai.
+- Cuộn là đồng hồ duy nhất của cuốn sách, nên người xem luôn điều khiển được tốc độ và chiều.
+- Cảnh 3D chỉ vẽ khi có gì đó đang đổi. Không có chuyển động lặp vô hạn, trừ vòng chờ.
+- Khi hệ điều hành yêu cầu giảm chuyển động: chuyển trang tức thì, tờ gấp nằm phẳng, sách chỉ lật theo tay cuộn.
+- Không có WebGL: dùng ảnh tĩnh trong `public/book/`.

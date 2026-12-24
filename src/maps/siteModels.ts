@@ -28,6 +28,11 @@ export function modelInView(site: SiteModel, zoom: number, bounds: { getWest(): 
   return zoom >= site.minZoom && site.center[0] >= bounds.getWest() - margin && site.center[0] <= bounds.getEast() + margin && site.center[1] >= bounds.getSouth() - margin && site.center[1] <= bounds.getNorth() + margin;
 }
 
+/** One sheet of coloured paper per building, matching the pop-up book. */
+const PAPER: Record<string, [number, number, number]> = {
+  'post-office': [.89, .69, .32], cathedral: [.69, .31, .25], palace: [.95, .91, .8], market: [.92, .76, .45], 'city-museum': [.77, .78, .71],
+  'war-museum': [.68, .74, .72], wharf: [.77, .43, .34], temple: [.79, .4, .32], memorial: [.66, .73, .6], 'cu-chi': [.54, .63, .47],
+};
 const cachedMeshes = new globalThis.Map<string, LandmarkMesh>();
 const vertexSource = `#version 300 es
 uniform mat4 u_matrix;
@@ -42,12 +47,13 @@ void main(){
 const fragmentSource = `#version 300 es
 precision highp float;
 in vec3 v_normal;
+uniform vec3 u_paper;
 out vec4 fragColor;
 void main(){
   vec3 n=normalize(v_normal);
   float key=max(0.0,dot(n,normalize(vec3(-0.6,0.35,0.85))));
-  float shade=0.43+0.39*key+0.10*max(n.z,0.0);
-  fragColor=vec4(vec3(shade),1.0);
+  float shade=0.62+0.34*key+0.10*max(n.z,0.0);
+  fragColor=vec4(min(u_paper*shade,vec3(1.0)),1.0);
 }`;
 function programFor(gl: GL) {
   const program = gl.createProgram(); if (!program) throw new Error('Landmark program unavailable');
@@ -79,7 +85,7 @@ function dispose(gl: GL, mesh: GpuMesh) { gl.deleteVertexArray(mesh.vao); gl.del
 
 export function createSiteModelLayer(onStats: (stats: ModelStats) => void): CustomLayerInterface {
   let map: LibreMap, gl: GL, program: WebGLProgram | null = null, alive = false, inFlight = 0, failed = false;
-  let matrixUniform: WebGLUniformLocation | null, bearingUniform: WebGLUniformLocation | null;
+  let matrixUniform: WebGLUniformLocation | null, bearingUniform: WebGLUniformLocation | null, paperUniform: WebGLUniformLocation | null;
   const gpu = new globalThis.Map<string, GpuMesh>(), requests = new globalThis.Map<string, AbortController>(), wanted = new globalThis.Map<string, { site: SiteModel; lod: Lod }>();
   const placements = catalog.map(site => siteModelPlacement(site.id)), matrix = new Float32Array(16);
   let previousStats = '';
@@ -91,7 +97,7 @@ export function createSiteModelLayer(onStats: (stats: ModelStats) => void): Cust
   function initialize() {
     if (program && gl.isProgram(program)) gl.deleteProgram(program);
     gpu.forEach(mesh => dispose(gl, mesh)); gpu.clear();
-    program = programFor(gl); matrixUniform = gl.getUniformLocation(program, 'u_matrix'); bearingUniform = gl.getUniformLocation(program, 'u_bearing');
+    program = programFor(gl); matrixUniform = gl.getUniformLocation(program, 'u_matrix'); bearingUniform = gl.getUniformLocation(program, 'u_bearing'); paperUniform = gl.getUniformLocation(program, 'u_paper');
     update();
   }
   function update() {
@@ -143,7 +149,7 @@ export function createSiteModelLayer(onStats: (stats: ModelStats) => void): Cust
         const lod = modelLod(site, zoom), mesh = gpu.get(site[lod].url) || gpu.get(site[lod === 'near' ? 'far' : 'near'].url); if (!mesh) continue;
         const placement = placements[i];
         context.uniformMatrix4fv(matrixUniform, false, multiplyModelMatrix(args.defaultProjectionData.mainMatrix, placement.matrix, matrix));
-        context.uniform2f(bearingUniform, placement.angle[0], placement.angle[1]); context.bindVertexArray(mesh.vao);
+        context.uniform2f(bearingUniform, placement.angle[0], placement.angle[1]); context.uniform3fv(paperUniform, PAPER[site.slug] || [.9, .86, .77]); context.bindVertexArray(mesh.vao);
         context.drawElements(context.TRIANGLES, mesh.count, mesh.type, 0); drawn++; triangles += mesh.count / 3;
       }
       context.bindVertexArray(null); context.enable(context.BLEND); stats(drawn, triangles);

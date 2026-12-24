@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { GuideLanguage } from './content';
 import { useLocale } from '../i18n';
 import { tourText } from './copy';
+import Icon from '../ui/Icon';
 export default function ReadAloud({ text, language, active }: { text: string; language: GuideLanguage; active: boolean }) {
   const { locale } = useLocale(), [playing, setPlaying] = useState(false), [unavailable, setUnavailable] = useState(false);
   const sequence = useRef(0), utterance = useRef<SpeechSynthesisUtterance | null>(null);
@@ -34,5 +35,5 @@ export default function ReadAloud({ text, language, active }: { text: string; la
     };
     next(0);
   }
-  return <div className="tour-audio"><button className="secondary" onClick={play} aria-pressed={playing}><span aria-hidden="true">{playing ? '■' : '▶'}</span>{tourText(locale, playing ? 'stopAudio' : 'listen')}</button><small>{tourText(locale, 'audioNote')}</small>{unavailable && <p role="status">{tourText(locale, 'noVoice')}</p>}</div>;
+  return <div className="tour-audio"><button onClick={play} aria-pressed={playing}><Icon name={playing ? "stop" : "play"} size={20}/><span>{tourText(locale, playing ? "stopAudio" : "listen")}</span></button>{unavailable && <p role="status">{tourText(locale, 'noVoice')}</p>}</div>;
 }

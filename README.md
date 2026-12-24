@@ -4,7 +4,7 @@ A mobile web prototype with a published self-guided walk and a private recogniti
 
 * **Published walk:** Central Post Office → Notre Dame Cathedral (exterior) → Independence Palace (exterior). New visitors can read sourced English/Vietnamese guidance, listen with a compatible device voice, pause/resume, open a walking leg, identify a published facade and finish with an honest summary. Camera and location are optional.
 
-* **Place recognition:** Dev records and names a five-second clip. User points a camera at that place; the app displays its name when visual evidence is sufficient, or `...` when it is not.
+* **Place recognition:** on **Teach a place** you record and name a five-second clip. On **Camera** you point at that place; the app displays its name when visual evidence is sufficient, or `...` when it is not.
 * **Ho Chi Minh City maps:** users choose two points and request walking, motorbike or bus/metro directions inside the app.
 
 The UI brand is **Nếp Phố**. The existing GitHub repository, Vercel URL, room capabilities and browser storage keys keep their technical identifiers so saved recordings, QR links and models continue to work.
@@ -15,13 +15,30 @@ The UI brand is **Nếp Phố**. The existing GitHub repository, Vercel URL, roo
 
 ![QR code that opens the app, without granting room access](docs/qr-app.png)
 
+![The cover of the walk on a phone: paper cut-outs of the three landmarks standing on a tiled pavement](docs/preview-mobile.png)
+
+## Interface
+
+The walk is a pop-up book. *Nếp* is also the Vietnamese word for a fold, so every page is a sheet that folds. Scrolling turns the page: the landmark lying flat in the crease stands up, the scooters ride on, and a pleated leaflet with the photo, the story and the notes opens under it. The [design notes](docs/design-indochine.md) record the rules.
+
+| Address | View |
+| --- | --- |
+| `/`, `/walk/post-office`, `/walk/cathedral`, `/walk/palace`, `/walk/end` | The book, at its cover, a stop or its last page |
+| `/camera` | Recognize a landmark or a place from a room |
+| `/map` | Directions |
+| `/teach` | Record and name places (opened from **Menu**) |
+
+There is no entry screen: English is the default and the other five languages are in the header and in **Menu**. Links shared before this version still work: `/?tour=…` opens the walk and `/?room=…` opens the camera with that room.
+
+[stage.ts](src/book/stage.ts) draws the book with [three.js](https://threejs.org/) (MIT licence). The buildings are vector drawings in [art.ts](src/book/art.ts), extruded into thin card when the page opens, so there are no model files to download. A pop-up is folded with one matrix per page that keeps every point's distance along both sheets, which is how a real parallel fold shuts flat. The scene renders only while something moves. The post office clock shows the time in Ho Chi Minh City. Without WebGL the pages use the still pictures in `public/book/`; with reduced motion the book turns with the scroll and nothing moves by itself.
+
 ## Published walk architecture
 
-`Explore` opens the public walk; `Dev` retains the five-second private capture workflow. A `?tour=central-architecture-v1` link opens the walk after language selection, without creating a room, requesting device permissions or loading private-room references. The six-language interface remains available; guide content is explicitly published in English and Vietnamese. The two language choices are independent.
+A `?tour=central-architecture-v1` link opens the walk without creating a room, requesting device permissions or loading private-room references. The six-language interface remains available; guide content is explicitly published in English and Vietnamese. The two language choices are independent.
 
 The immutable stop catalogue in `src/tour/content.ts` is the shared identity boundary for guide content, camera labels and exterior map waypoints. Each entry has a stable `siteId`, editorial text, observation/access notes, primary-source links, review date and credited reference photo. Waypoints intentionally differ from 3D building centres. The walk is an exterior itinerary, not a ticket, booking, promise of entry or surveyed accessible route. Allow 45–60 minutes as an editorial planning estimate; road distance/time comes from the routing provider when requested.
 
-`tourReducer` controls overview, active, paused and complete states. `open` changes the selected content without marking it complete; only an explicit **Finish this stop** action adds a completion. An early finish retains the exact subset completed. `localStorage` stores only this device's progress and content-language choice. Invalid/version-mismatched state resets safely; blocked storage falls back to the current session. No location, image, room capability or assertion of a physical visit enters the tour progress object.
+`tourReducer` controls overview, active, paused and complete states. `open` changes the selected content without marking it complete; only an explicit **Finish this stop** action adds a completion. The last page can be reached at any time and lists what is still to see. `localStorage` stores only this device's progress and content-language choice. Invalid/version-mismatched state resets safely; blocked storage falls back to the current session. No location, image, room capability or assertion of a physical visit enters the tour progress object.
 
 `ReadAloud` uses `speechSynthesis` after an explicit tap, chooses a voice matching the guide language, queues short utterances and cancels on a stop/language/view change or page backgrounding. Devices without a suitable voice retain the full text and show an explanation. Voice availability, pronunciation, background playback and offline synthesis depend on the browser/OS; no pre-recorded narrator is claimed.
 
@@ -31,20 +48,20 @@ Private clips can optionally carry `siteId` (`post-office`, `cathedral`, `palace
 
 `MapsPanel.tourRequest` carries the selected exterior destination and, for later stops, the previous stop as a planned origin. The first stop leaves origin empty for manual entry or **My location**; no GPS permission is requested automatically. The map labels later legs as planned from the previous stop rather than the visitor's live location. Requests invalidate stale routes and pass explicit endpoint objects to the road API, avoiding React state-update races. The existing bus/metro, pins and 3D layers remain available.
 
-Production builds generate `/offline-guide.js`. It pre-caches the public shell, English/Vietnamese font files, ornaments and three guide photos; fetched public JS/CSS/font assets have a separate bounded runtime cache. Root navigations prefer the network and fall back to the saved shell. API responses, room media/credentials, external map tiles/routes and vision weights are not stored by this worker. A first online load and successful service-worker installation are required. New map loading is guarded when offline; the saved text/photo guide and local progress remain usable. Clearing browser data removes this cache and progress. There is no claim of offline routing or guaranteed offline speech/camera initialization.
+Production builds generate `/offline-guide.js`. It pre-caches the public shell, English/Vietnamese font files, ornaments and three guide photos, the pop-up book and its art; fetched public JS/CSS/font assets have a separate bounded runtime cache. Navigations to the app's own addresses prefer the network and fall back to the saved shell. API responses, room media/credentials, external map tiles/routes and vision weights are not stored by this worker. A first online load and successful service-worker installation are required. New map loading is guarded when offline; the saved text/photo guide and local progress remain usable. Clearing browser data removes this cache and progress. There is no claim of offline routing or guaranteed offline speech/camera initialization.
 
 Browser acceptance scripts use an optional Playwright installation: `node scripts/audit-tour.mjs` (Vite), `node scripts/audit-tour-camera.mjs` (real vision with synthetic photo streams), and `node scripts/audit-tour-offline.mjs` (build + preview at port 4173). Set `AUDIT_URL` to change the target; `PLAYWRIGHT_MODULE` and `CHROMIUM_EXECUTABLE` can point to existing installations. The first script uses deterministic road/speech/permission fixtures and checks six locales at four viewports. It does not measure field accuracy. Regenerate the public classifier against Vite with `node scripts/build-tour-references.mjs`; no private room is needed.
 
 ## Try the private recognition flow
 
-1. Choose a language, then **Dev**. The browser creates a room if it does not already have a writable one.
+1. Open **Menu → Teach a place**. The browser creates a room when you first save or share, if it does not already have a writable one.
 2. Start the camera and record five seconds of one area. Give the clip a place name and choose **Save & train**.
-3. Wait for training to finish. Open **Library → Room QR** on the Dev device.
-4. Scan that room QR on another phone, choose **Explore**, select **Camera**, and start it. The room's reference set remains selected for room links. You can switch between published and private reference sets in Library.
+3. Wait for training to finish. Open **Library → Room QR** on the same device.
+4. Scan that room QR on another phone. It opens **Camera** with the room's places; start it. You can switch between the three landmarks and the room's places in **Menu**.
 
-The QR above opens the app only. A **room QR** additionally grants access to that room's recordings and recognition references. The visitor entry is labelled **Explore / Khám phá**, while **Dev / Nhà phát triển** opens the private workbench. These are workflows, not account logins. Public walk QR links grant no private-room access.
+The QR above opens the app only. A **room QR** additionally grants access to that room's recordings and recognition references. **Teach a place** is a workflow, not an account login. Public walk QR links grant no private-room access.
 
-Dev entry and recording do not wait for MongoDB. A writable room is created only when saving/training or sharing a Dev QR; a room/storage error leaves the recorded draft available to retry or download. Existing-room refresh runs in the background. RPC calls abort after 25 seconds rather than holding controls indefinitely. In browsers that block persistent storage, the current session can continue but room credentials will not survive a reload.
+Opening **Teach a place** and recording do not wait for MongoDB. A writable room is created only when saving/training or sharing a room QR; a room/storage error leaves the recorded draft available to retry or download. Existing-room refresh runs in the background. RPC calls abort after 25 seconds rather than holding controls indefinitely. In browsers that block persistent storage, the current session can continue but room credentials will not survive a reload.
 
 Five seconds is the recording duration, not a promise of five-second training or instant startup. A new device must download and initialize the vision backbone. Once ready, a strong match can return a name from the first processed frame. Later views still need visual overlap with the recorded place.
 
@@ -73,11 +90,12 @@ flowchart TB
 
 [Open the rendered architecture SVG](docs/architecture-1.svg) if your Markdown viewer does not render Mermaid.
 
-**Data boundaries:** User camera frames stay in the browser. When Dev confirms a save, the client uploads the original video, a thumbnail and extracted reference features. It also saves the fitted classifier. Vercel validates and stores these objects in MongoDB; it does not run DINOv2 inference. Changing the interface language does not rename footage, modify references or retrain the model.
+**Data boundaries:** Camera frames stay in the browser while recognizing. When you save a clip in **Teach a place**, the client uploads the original video, a thumbnail and extracted reference features. It also saves the fitted classifier. Vercel validates and stores these objects in MongoDB; it does not run DINOv2 inference. Changing the interface language does not rename footage, modify references or retrain the model.
 
 | Source | Responsibility |
 | --- | --- |
-| [App.tsx](src/App.tsx) | Role flow, camera lifecycle, recording, training and evaluation |
+| [App.tsx](src/App.tsx), [route.ts](src/route.ts) | Views and addresses, camera lifecycle, recording, training and evaluation |
+| [Book.tsx](src/tour/Book.tsx), [book/](src/book/) | The walk: scroll-driven pop-up book, its drawings and pages |
 | [client.ts](src/client.ts) | JSON RPC, room capabilities, chunked video transfer and worker requests |
 | [vision.worker.ts](src/vision.worker.ts) | Backbone loading, embeddings, ORB extraction and geometric matching |
 | [fewshot.ts](src/fewshot.ts), [evidence.ts](src/evidence.ts), [recognition.ts](src/recognition.ts) | Classifier fitting/ranking, acceptance rules, quality checks and temporal confirmation |
@@ -161,7 +179,7 @@ Results without fresh confirmation expire after `clamp(1.8 × inferenceLatency +
 
 ### Reusing and evaluating a trained model
 
-Feature version: `dinov2-small-q8-orb-v1`. Classifier version: `fewshot-dinov2-v3`. The client checks these versions and sorted source footage IDs before reuse. It tries IndexedDB, then the room's MongoDB artifact. If neither artifact matches, it fits from stored reference features. Only a writable room can save the new artifact remotely; User mode can cache it locally.
+Feature version: `dinov2-small-q8-orb-v1`. Classifier version: `fewshot-dinov2-v3`. The client checks these versions and sorted source footage IDs before reuse. It tries IndexedDB, then the room's MongoDB artifact. If neither artifact matches, it fits from stored reference features. Only a writable room can save the new artifact remotely; a read-only visitor can cache it locally.
 
 Use held-out clips for evaluation. Reports separate correct, incorrect and uncertain predictions, including unknown scenes that were wrongly accepted. Frames from one clip are correlated; this report alone is not an independent accuracy benchmark.
 
@@ -186,7 +204,7 @@ All app operations use `POST /api/rpc` with a JSON `action`. Room operations als
 
 Read and write keys each contain 32 random bytes. MongoDB stores SHA-256 hashes; authorization compares them in constant time. The creator's browser retains the write key. Room QR links carry the read key in a URL fragment; the app stores it and removes the fragment from the visible URL. A room UUID alone grants no access. Losing browser storage can lose write access; account recovery is not implemented.
 
-Video upload is staged: create metadata → upload 256 KiB parts → upload features → complete. This keeps individual JSON requests below the API body limit; video parts are base64 encoded in transit and stored as BSON Binary. Pending or incomplete clips do not become recognition sources. On failure, the client attempts cleanup and retains the unsaved draft for retry/download; leftover pending clips can be removed in Dev.
+Video upload is staged: create metadata → upload 256 KiB parts → upload features → complete. This keeps individual JSON requests below the API body limit; video parts are base64 encoded in transit and stored as BSON Binary. Pending or incomplete clips do not become recognition sources. On failure, the client attempts cleanup and retains the unsaved draft for retry/download; leftover pending clips can be removed in **Library**.
 
 | MongoDB collection | Contents / index |
 | --- | --- |
@@ -198,7 +216,7 @@ Video upload is staged: create metadata → upload 256 KiB parts → upload feat
 | `limits` | Rate-limit / provider-lease buckets; TTL expiry |
 | `maps_cache` | Hashed request key and response; 24-hour TTL |
 
-Application limits are 24 MiB/video, 80 feature frames/video, 12 clips/room, 96 MiB reserved/room, 360 MiB reserved/app, 40 rooms/app and five new rooms/IP/hour. Each clip reserves its declared video size plus 2 MiB overhead. JSON request bodies are limited to 700,000 bytes. These are prototype controls; cross-collection operations are not one ACID transaction. Atlas has additional resource limits. Footage remains until Dev deletes it.
+Application limits are 24 MiB/video, 80 feature frames/video, 12 clips/room, 96 MiB reserved/room, 360 MiB reserved/app, 200 active rooms/app, five new rooms/IP/hour and 120 MiB/IP/day. Unfinished uploads are released after five idle minutes; see [the security notes](docs/security-2026-12-24.md) for every limit and what is still open. Each clip reserves its declared video size plus 2 MiB overhead. JSON request bodies are limited to 700,000 bytes. These are prototype controls; cross-collection operations are not one ACID transaction. Atlas has additional resource limits. Footage remains until its owner deletes it.
 
 Each function process reuses a MongoDB pool of five with 8-second connection/selection timeouts. Connection initialization ensures indexes idempotently.
 
@@ -235,7 +253,7 @@ A dropped or dragged pin calls `maps.reverse`, a cached, region-bounded Photon r
 
 Map rendering includes a self-hosted module worker, resize/visibility recovery, WebGL context-loss handling, a tile-stall watchdog, one automatic provider switch and bounded tile retries. A terminal failure leaves a stable retry control and preserves selected pins/routes. Browser HTTP caches are honored; there is no city prefetch or offline tile download. The canvas has no CSS saturation/blur filter. CSP allows only the selected map hosts for fetch/images and keeps font/script restrictions in place.
 
-[Ten original Blender models](assets/landmarks/README.md) now share MapLibre's camera and depth buffer through [siteModels.ts](src/maps/siteModels.ts). Each is an untextured neutral mesh with near/far GLB levels; shading uses surface normals and a fixed grayscale light. There is one draw call per visible site and no Three.js, texture loading, shadow map or continuous animation loop. Assets load on settled camera events with two concurrent requests, retain a bounded CPU cache, and use immutable content-hashed URLs. Overview zooms use coarse meshes; low zoom and distant sites are culled before loading.
+[Ten original Blender models](assets/landmarks/README.md) now share MapLibre's camera and depth buffer through [siteModels.ts](src/maps/siteModels.ts). Each is an untextured neutral mesh with near/far GLB levels; shading uses surface normals and one paper colour per building that matches the pop-up book. There is one draw call per visible site and no texture loading, shadow map or continuous animation loop. Assets load on settled camera events with two concurrent requests, retain a bounded CPU cache, and use immutable content-hashed URLs. Overview zooms use coarse meshes; low zoom and distant sites are culled before loading.
 
 The [placement source](assets/landmarks/sites.json) records facade bearings, metre-scale envelopes, reference links and their accuracy limits. Building model anchors use footprint centres separately from routing POIs. The seven isolated building outlines were measured from OSM-derived tiles after merging tile seams; Thiên Hậu's roof strips were isolated from adjoining houses. The Thích Quảng Đức monument is a simplified sculpture, and Củ Chi is a small schematic tunnel hatch at the Bến Dược POI, not the memorial temple at a different location. Heights and small details are approximate reference-based massing, not architectural surveys. There is no scale exaggeration or terrain elevation model. See the [model audit](docs/audit-landmark-models.md) for visual, geometry and performance evidence. Devices need WebGL 2; unsupported renderers show an explicit message.
 
@@ -295,13 +313,13 @@ Each fresh entry offers English, Vietnamese, Korean, Simplified Chinese, Japanes
 | Japanese | Noto Serif JP Variable |
 | Russian | Noto Serif Variable, including Cyrillic |
 
-All typefaces are self-hosted. CJK font CSS is registered at entry so native language names also use the selected design family; unicode-range subsets load only for glyphs that are displayed. Noto Serif supplies Latin/Vietnamese/Cyrillic; language-specific Noto Serif KR/SC/JP covers the other writing systems. Catalog checks cover every locale and interpolation parameter. Vietnamese runtime messages use registered source templates; unexpected messages still receive a safe localized fallback. Footage labels, street/stop names and line headsigns retain their source proper names. Map tile text and browser permission prompts are outside the app's translation catalog.
+All typefaces are self-hosted. Unicode-range subsets load only for glyphs that are displayed. Noto Serif supplies Latin/Vietnamese/Cyrillic; language-specific Noto Serif KR/SC/JP covers the other writing systems. Catalog checks cover every locale and interpolation parameter. Vietnamese runtime messages use registered source templates; unexpected messages still receive a safe localized fallback. Footage labels, street/stop names and line headsigns retain their source proper names. Map tile text and browser permission prompts are outside the app's translation catalog.
 
-The paper/ink interface uses a serif newspaper type hierarchy with condensed heavy headlines and quieter reading text. The [editable SVG dragon](public/art/dragon.svg) restores the user's own drawing from commit `a4ba34b`. The other [native SVG ornaments](public/art/README.md)—lantern, river pavilion and lotus compass—follow the Canva concept. The connector produced raster concept art; these SVGs are manually redrawn paths, not Canva SVG exports. Camera occupies most of the workspace; library, QR and evaluation use a focus-trapped drawer. Mobile inputs are at least 16 px and main controls target 44 px. Reduced motion bypasses the animated curtains/typewriter. See the linked audits for tested viewports and the limits of synthetic camera tests.
+Headlines use the variable font's narrowest width at its heaviest weight; reading text uses the normal width. The [editable SVG dragon](public/art/dragon.svg) is the user's own drawing from commit `a4ba34b`; it appears on the page transition and, cut from brass paper, on the last page of the book. The [cement tile](public/art/indochine-tiles.svg) paves every page. See the [ornament sources](public/art/README.md).
 
-The original [Indochine tile repeat](public/art/indochine-tiles.svg) sits on the surrounding paper, not over camera images, map labels or route cards. **Nếp Phố** is a proper name and keeps the Vietnamese-capable serif face in every interface language.
+Mobile inputs are at least 16 px and main controls target 44 px. **Nếp Phố** is a proper name and keeps the Vietnamese-capable serif face in every interface language.
 
-User can swipe left over the camera to open Maps, or swipe the dedicated Camera ↔ Maps rail in either direction. The rail keeps native map pan/pinch separate from navigation. Ordinary buttons and arrow/Home/End keyboard navigation remain available. Camera/Maps crossfade with a short horizontal offset over 420 ms; reduced motion switches immediately. Maps mounts lazily on first visit and remains mounted while Camera is shown, preserving endpoints, route and viewport. Inactive panels are inert and hidden from assistive technology. Switching to Maps stops camera tracks; returning does not request permission or resume video automatically. Cold vision-model preparation no longer holds the view navigation busy.
+Changing view folds a five-pleat screen across the page; reduced motion switches at once. The browser's Back button, a reload and a copied address all return to the same view and stop. A left swipe over the camera opens Maps. Maps mounts lazily on first visit and stays mounted, preserving endpoints, route and viewport. Leaving the camera stops its tracks; returning does not request permission or resume video by itself.
 
 ## Deployment and troubleshooting
 
@@ -315,9 +333,9 @@ CSP limits scripts/fonts to self and allows the model-delivery and selected map 
 | --- | --- |
 | Camera will not start | Use HTTPS or localhost, allow site camera permission, and close other apps using the camera |
 | Model is still preparing | First-use downloads require a network connection; backbone startup is separate from recording duration |
-| A phone has no references | Open the room QR from Dev; the generic app QR grants no room access |
+| A phone has no references | Open the room QR from **Library**; the generic app QR grants no room access |
 | Camera displays `...` | Check lighting, sharpness and visual overlap; add a clearer reference rather than treating a low score as a known place |
-| Saving fails | Keep/download the draft, check connectivity and storage limits, then retry; remove unused/pending clips in Dev |
+| Saving fails | Keep/download the draft, check connectivity and storage limits, then retry; remove unused/pending clips in **Library** |
 | Maps are unavailable | Check API health, provider availability and rate limits; try a nearby street point or explicit coordinates |
 
 ## References and verification records

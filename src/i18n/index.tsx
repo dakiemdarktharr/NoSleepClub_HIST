@@ -16,8 +16,6 @@ const Context = createContext<{
 }>({ locale: 'en', setLocale: () => {}, t: key => translate(key, 'en'), m: text => localizeMessage(text, 'en') });
 export function LocaleProvider({ children }: { children: ReactNode }) {
   const [locale, update] = useState<Locale>(remembered);
-  // Register native font faces for the language chooser too; unicode ranges load only needed glyphs.
-  useEffect(() => { if (navigator.onLine) void Promise.allSettled(Object.values(fontLoads).map(load => load())); }, []);
   useEffect(() => {
     document.documentElement.lang = languageNames[locale].intl;
     document.documentElement.dataset.locale = locale;
@@ -28,11 +26,12 @@ export function LocaleProvider({ children }: { children: ReactNode }) {
   return <Context.Provider value={{ locale, setLocale, t: (key, params) => translate(key, locale, params), m: text => localizeMessage(text, locale) }}>{children}</Context.Provider>;
 }
 export const useLocale = () => useContext(Context);
-export function LanguageChoices({ onChoose }: { onChoose?: () => void }) {
+const choices = ['en', 'vi', ...LOCALES.filter(value => value !== 'en' && value !== 'vi')] as Locale[];
+export function LanguageChoices({ onChoose }: { onChoose?: (value: Locale) => void }) {
   const { locale, setLocale } = useLocale();
-  const choices = ['en', 'vi', ...LOCALES.filter(value => value !== 'en' && value !== 'vi')] as Locale[];
-  return <div className="language-choices">{choices.map(value => <button key={value} lang={languageNames[value].intl} className={`language-choice language-${value}`} aria-pressed={locale === value} onClick={() => { setLocale(value); onChoose?.(); }}><span>{languageNames[value].native}</span><small lang="en">{languageNames[value].english}</small><span aria-hidden="true">↗</span></button>)}</div>;
+  return <div className="language-choices">{choices.map(value => <button key={value} lang={languageNames[value].intl} className={`language-${value}`} aria-pressed={locale === value} onClick={() => { setLocale(value); onChoose?.(value); }}><span>{languageNames[value].native}</span>{locale === value && <span aria-hidden="true">✓</span>}</button>)}</div>;
 }
-export function LanguageGate({ onChoose }: { onChoose: () => void }) {
-  return <main className="language-screen"><div className="language-masthead"><strong className="brand-name" lang="vi">{BRAND}</strong><span>Ho Chi Minh City</span></div><section><p className="language-kicker">WELCOME · CHÀO MỪNG · 환영합니다 · 欢迎 · ようこそ · ДОБРО ПОЖАЛОВАТЬ</p><h1>Choose your<br/><em>language.</em></h1><LanguageChoices onChoose={onChoose}/></section><div className="language-rule" aria-hidden="true"/></main>;
+export function LanguageSelect({ onChange }: { onChange?: (value: Locale) => void }) {
+  const { locale, setLocale, t } = useLocale();
+  return <select className="language-select" aria-label={t('language')} value={locale} onChange={event => { const value = event.target.value as Locale; setLocale(value); onChange?.(value); }}>{choices.map(value => <option key={value} value={value} lang={languageNames[value].intl}>{languageNames[value].native}</option>)}</select>;
 }

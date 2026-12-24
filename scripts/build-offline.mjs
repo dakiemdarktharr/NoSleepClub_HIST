@@ -4,7 +4,10 @@ const html = await readFile('dist/index.html', 'utf8');
 const assets = await readdir('dist/assets');
 const entry = [...html.matchAll(/(?:src|href)="(\/assets\/[^" ]+\.(?:js|css))"/g)].map(match => match[1]);
 const fonts = assets.filter(name => /^noto-serif-(?!sc-|jp-|kr-).+\.woff2$/.test(name)).map(name => '/assets/' + name);
-const files = ['/', ...entry, ...fonts, '/icon.svg', '/art/indochine-tiles.svg', '/art/dragon.svg', '/art/lantern.svg', '/art/river-pavilion.svg', '/guide/post-office.jpg', '/guide/cathedral.jpg', '/guide/palace.jpg'];
+// The pop-up book loads after the shell, so it needs naming here to open offline.
+const book = assets.filter(name => /^stage-.+\.js$/.test(name)).map(name => '/assets/' + name);
+if (!book.length) throw new Error('The pop-up book chunk is missing from the build');
+const files = ['/', ...entry, ...book, ...fonts, '/icon.svg', '/art/indochine-tiles.svg', '/art/dragon.svg', '/guide/post-office.jpg', '/guide/cathedral.jpg', '/guide/palace.jpg'];
 const digest = createHash('sha256').update(html);
 for (const file of files.filter(file => file !== '/')) digest.update(await readFile('dist' + file));
 const version = digest.digest('hex').slice(0, 16);
@@ -15,10 +18,10 @@ self.addEventListener('activate',event=>event.waitUntil(caches.keys().then(keys=
 self.addEventListener('fetch',event=>{
  const request=event.request,url=new URL(request.url);
  if(request.method!=='GET'||url.origin!==self.location.origin||url.pathname.startsWith('/api/'))return;
- if(request.mode==='navigate'&&url.pathname==='/'){
+ if(request.mode==='navigate'&&/^\\/($|(camera|map|teach)$|walk\\/(post-office|cathedral|palace|end)$)/.test(url.pathname)){
   event.respondWith((async()=>{try{const response=await fetch(request,{signal:AbortSignal.timeout(5000)});if(response.ok)return response;}catch{}return (await (await caches.open(SHELL)).match('/',{ignoreVary:true}))||Response.error();})());return;
  }
- if(!url.search&&(/^\\/assets\\/[^/]+\\.(js|css|woff2)$/.test(url.pathname)||/^\\/guide\\/(post-office|cathedral|palace)\\.jpg$/.test(url.pathname)||/^\\/art\\/(indochine-tiles|dragon|lantern|river-pavilion)\\.svg$/.test(url.pathname)||url.pathname==='/icon.svg')){
+ if(!url.search&&(/^\\/assets\\/[^/]+\\.(js|css|woff2)$/.test(url.pathname)||/^\\/guide\\/(post-office|cathedral|palace)\\.jpg$/.test(url.pathname)||/^\\/art\\/(indochine-tiles|dragon|compass)\\.svg$/.test(url.pathname)||/^\\/book\\/(n?[0-4]|street)\\.webp$/.test(url.pathname)||url.pathname==='/icon.svg')){
   event.respondWith((async()=>{const shell=await caches.open(SHELL),runtime=await caches.open(RUNTIME),cached=await shell.match(request,{ignoreVary:true})||await runtime.match(request,{ignoreVary:true});if(cached)return cached;const response=await fetch(request);if(response.ok){await runtime.put(request,response.clone());const keys=await runtime.keys();if(keys.length>60)await runtime.delete(keys[0]);}return response;})());
  }
 });

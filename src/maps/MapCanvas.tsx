@@ -3,6 +3,7 @@ import { Map, Marker, Popup, type GeoJSONSource, type StyleSpecification, setWor
 import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url';
 import { useLocale } from '../i18n';
 import { CompassSeal } from '../ui/Ornament';
+import Icon from '../ui/Icon';
 import type { Field } from './PinButton';
 import type { Journey, Place, RoadRoute } from './types';
 import { attachSiteModel, createSiteModelLayer, PALACE_CAMERA, SITE_MODELS } from './siteModels';
@@ -201,8 +202,8 @@ export default forwardRef<MapHandle, Props>(function MapCanvas(props, ref) {
     <div className="map-view-controls">
       <button className="map-perspective" disabled={!loaded} onClick={() => map.current?.easeTo({ pitch: tilted ? 0 : PALACE_CAMERA.pitch, duration: motionDuration(650) })} aria-label={t(tilted ? 'flatMap' : 'tiltedMap')}>{tilted ? '2D' : '3D'}</button>
       <button className="map-north" disabled={!loaded} aria-label={t('resetNorth')} onClick={() => map.current?.easeTo({ bearing: 0, duration: motionDuration(550) })}><span style={{transform:`rotate(${-bearing}deg)`}}><CompassSeal/></span></button>
-      <button disabled={!loaded} aria-label={t('zoomIn')} onClick={() => map.current?.zoomIn({ duration: motionDuration(300) })}>+</button>
-      <button disabled={!loaded} aria-label={t('zoomOut')} onClick={() => map.current?.zoomOut({ duration: motionDuration(300) })}>−</button>
+      <button disabled={!loaded} aria-label={t('zoomIn')} onClick={() => map.current?.zoomIn({ duration: motionDuration(300) })}><Icon name="plus" size={20}/></button>
+      <button disabled={!loaded} aria-label={t('zoomOut')} onClick={() => map.current?.zoomOut({ duration: motionDuration(300) })}><Icon name="minus" size={20}/></button>
     </div>
     {health !== 'ready' && <div className={`map-load-status ${health}`} role="status"><span>{t(health === 'unsupported' ? 'mapUnsupported' : health === 'failed' ? 'mapTilesFailed' : health === 'recovering' ? 'mapRecovering' : 'mapTilesLoading')}</span>{(health === 'failed' || health === 'unsupported') && <button onClick={retry}>{t('retry')}</button>}</div>}
   </>;

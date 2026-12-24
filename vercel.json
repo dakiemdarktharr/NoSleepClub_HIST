@@ -5,6 +5,10 @@
   "outputDirectory": "dist",
   "regions": ["sin1"],
   "functions": { "api/*.ts": { "maxDuration": 30 } },
+  "rewrites": [
+    { "source": "/:page(camera|map|teach)", "destination": "/" },
+    { "source": "/walk/:stop(post-office|cathedral|palace|end)", "destination": "/" }
+  ],
   "headers": [{ "source": "/(.*)", "headers": [
     { "key": "X-Content-Type-Options", "value": "nosniff" },
     { "key": "Referrer-Policy", "value": "no-referrer" },
