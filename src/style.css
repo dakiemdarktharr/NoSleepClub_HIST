@@ -118,7 +118,7 @@ main{padding-top:var(--head)}
 .menu-links{display:grid;gap:8px}.menu-links button{justify-content:flex-start;min-height:52px}
 .language-choices{display:grid;grid-template-columns:1fr 1fr;gap:8px}.language-choices button{justify-content:space-between;border-color:var(--line)}.language-choices [aria-pressed=true]{background:var(--ink);color:var(--paper-light);border-color:var(--ink)}
 .tour-source-choice,.join-form,.draft-form{display:grid;gap:8px}.input-action{display:flex}.input-action input{min-width:0;border-right:0}.input-action button{min-height:48px;padding:0 14px!important}
-.empty-library{padding:24px 0}.empty-library p{margin-top:8px}
+.empty-library{padding:24px 0}.empty-library p{margin-top:8px}.room-failed{display:grid;gap:12px;justify-items:start}.room-failed button{color:var(--ink)}
 .footage{display:flex;gap:16px;padding:16px 0;border-top:1px solid var(--line)}.footage img{width:104px;height:104px;object-fit:cover}.footage-copy{min-width:0;flex:1}.footage h3{overflow-wrap:anywhere}.footage p,.footage small{display:block;font-size:var(--small)}.footage-actions{display:flex;gap:8px;margin-top:8px}.footage-actions button{padding:0 12px;font-size:var(--small)}
 .advanced-tools p,.draft-meta,.drawer-status,.source-link,.training-status,.clip-notice{font-size:var(--small)}.advanced-tools button{margin-top:8px}.source-link{align-self:start}
 .draft-form .primary{margin-top:8px}.draft-options select{margin:4px 0 12px}.checkbox-label{display:flex;gap:12px;font-size:var(--small)}.checkbox-label input{width:20px;height:20px;accent-color:var(--ink);flex-shrink:0}

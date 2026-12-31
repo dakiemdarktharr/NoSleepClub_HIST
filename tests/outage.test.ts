@@ -1,0 +1,103 @@
+// The database is unavailable, then comes back. Everything here is synthetic and stays in memory.
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { saveFootage } from '../src/client';
+import { CHUNK_SIZE, type Room } from '../src/shared';
+import { memoryDb } from './memory-db';
+
+const SECRET = 'mongodb+srv://someone:hunter2@cluster.example.net';
+const server = vi.hoisted(() => ({ up: true, indexes: true, opened: 0, closed: 0, db: undefined as any }));
+vi.mock('mongodb', () => ({
+  MongoClient: class {
+    constructor() { server.opened++; }
+    async connect() { if (!server.up) throw new Error('getaddrinfo ENOTFOUND ' + SECRET); }
+    async close() { server.closed++; }
+    db() {
+      const down = () => { throw new Error('connection to ' + SECRET + ' closed'); };
+      return {
+        command: async () => server.up ? { ok: 1 } : down(),
+        collection: (name: string) => new Proxy(server.db.collection(name), { get: (target, key) => {
+          if (key === 'createIndex') return async () => { if (!server.indexes) down(); return 'index'; };
+          return (...values: unknown[]) => server.up ? target[key](...values) : down();
+        } }),
+      };
+    }
+  },
+}));
+type Handler = (req: IncomingMessage & { body?: unknown }, res: ServerResponse) => Promise<void>;
+let health: Handler, rpc: Handler;
+beforeEach(async () => {
+  Object.assign(server, { up: true, indexes: true, opened: 0, closed: 0, db: memoryDb() });
+  vi.stubEnv('MONGODB_URI', SECRET); vi.stubEnv('TEST_MONGODB_URI', ''); vi.resetModules();
+  health = (await import('../api/health')).default; rpc = (await import('../api/rpc')).default as Handler;
+});
+afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.unstubAllEnvs(); });
+
+async function send(handler: Handler, body?: unknown) {
+  let text = ''; const res = { statusCode: 0, setHeader() {}, end(value: string) { text = value; } };
+  await handler({ method: body ? 'POST' : 'GET', body, headers: { 'content-type': 'application/json', 'x-vercel-forwarded-for': '203.0.113.9' }, socket: {} } as any, res as any);
+  expect(text).not.toMatch(/hunter2|cluster|ENOTFOUND/);
+  return { status: res.statusCode, body: JSON.parse(text) };
+}
+const later = (ms: number) => { const now = Date.now(); vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(now + ms); };
+
+describe('health', () => {
+  it('tells a database that was never set up from one that does not answer', async () => {
+    vi.stubEnv('MONGODB_URI', '');
+    expect(await send(health)).toEqual({ status: 503, body: { status: 'unavailable', database: 'unavailable', reason: 'not_configured', mode: 'test' } });
+    vi.stubEnv('MONGODB_URI', SECRET); server.up = false; later(10000);
+    expect(await send(health)).toEqual({ status: 503, body: { status: 'unavailable', database: 'unavailable', reason: 'unreachable', mode: 'test' } });
+  });
+  it('recovers by itself once the database answers again', async () => {
+    server.up = false; expect((await send(health)).status).toBe(503);
+    server.up = true; expect((await send(health)).status).toBe(503); // one ping per ten seconds
+    later(10000); expect(await send(health)).toEqual({ status: 200, body: { status: 'ok', database: 'connected', mode: 'test' } });
+  });
+});
+describe('connection', () => {
+  it('closes every client that could not be used', async () => {
+    server.up = false;
+    for (let i = 0; i < 3; i++) expect((await send(rpc, { action: 'workspace.create' })).status).toBe(503);
+    expect([server.opened, server.closed]).toEqual([3, 3]);
+    server.up = true; server.indexes = false; expect((await send(rpc, { action: 'workspace.create' })).status).toBe(503);
+    expect([server.opened, server.closed]).toEqual([4, 4]);
+    server.indexes = true; expect((await send(rpc, { action: 'workspace.create' })).status).toBe(200);
+    expect([server.opened, server.closed]).toEqual([5, 4]);
+  });
+});
+describe('a clip saved while the connection breaks', () => {
+  const video = new Blob([new Uint8Array(CHUNK_SIZE * 3)], { type: 'video/webm' });
+  const feature = { t: 0, embedding: [1, ...Array(383).fill(0)], points: [], descriptors: '', width: 320, height: 240, sharpness: 100, brightness: 120 };
+  const save = (room: Room) => saveFootage(room, video, [feature], { label: 'Desk', background: false, kind: 'reference', duration: 5, cover: 'data:image/jpeg;base64,AAAA' }, () => {});
+  // The browser's fetch, answered by the real server code. `cut` decides what the network loses.
+  let cut: (action: string) => 'request' | 'reply' | undefined;
+  const clips = async (room: Room, key = room.readKey) => (await send(rpc, { action: 'workspace.get', roomId: room.id, key })).body.footages as { status: string }[];
+  let room: Room;
+  beforeEach(async () => {
+    cut = () => undefined; room = (await send(rpc, { action: 'workspace.create' })).body;
+    vi.stubGlobal('fetch', async (_url: string, init: RequestInit) => {
+      const body = JSON.parse(init.body as string), lost = cut(body.action);
+      if (lost === 'request') throw new TypeError('Failed to fetch');
+      const answer = await send(rpc, body);
+      if (lost === 'reply') throw new TypeError('Failed to fetch');
+      return new Response(JSON.stringify(answer.body), { status: answer.status });
+    });
+  });
+  it('is not in the catalog, and the same clip can be saved again', async () => {
+    let chunks = 0; cut = action => action === 'footage.chunk' && ++chunks > 1 || chunks > 1 ? 'request' : undefined;
+    await expect(save(room)).rejects.toThrow('Không kết nối được máy chủ.');
+    expect(await clips(room)).toEqual([]);
+    cut = () => undefined; await save(room);
+    expect((await clips(room, room.writeKey)).map(item => item.status)).toEqual(['ready']); // the half clip is gone too
+  });
+  it('is stored once when only the last reply was lost', async () => {
+    let done = false; cut = action => { if (done) return 'request'; if (action === 'footage.complete') { done = true; return 'reply'; } };
+    await expect(save(room)).rejects.toThrow('Không kết nối được máy chủ.');
+    cut = () => undefined; await save(room);
+    expect(await clips(room)).toHaveLength(1);
+  });
+  it('stays closed to another room', async () => {
+    await save(room); const other = (await send(rpc, { action: 'workspace.create' })).body;
+    expect((await send(rpc, { action: 'workspace.get', roomId: room.id, key: other.writeKey })).status).toBe(403);
+  });
+});
