@@ -29,6 +29,13 @@ export default function MapsPanel({ tourRequest }: { tourRequest?: TourRouteRequ
   const points = useRef({ origin, destination }); points.current = { origin, destination };
   const worker = useRef<Worker | null>(null), sequence = useRef(0), generation = useRef(0), mounted = useRef(true);
   const pending = useRef(new Map<number, { resolve: (journey: Journey | null) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> }>());
+  // Controls are switched off while a search runs, which drops the keyboard focus. It goes on at the result, or where it was if there is none.
+  const panel = useRef<HTMLElement>(null), lastFocus = useRef<HTMLElement | null>(null);
+  useEffect(() => {
+    if (busy || !lastFocus.current || document.activeElement !== document.body) return;
+    const found = panel.current?.querySelector<HTMLElement>('.place-results') || panel.current?.querySelector<HTMLElement>('.route-sheet');
+    (found || lastFocus.current).focus({ preventScroll: true });
+  }, [busy]);
   function displayPlace(point:Place):Place {
     const preset=LANDMARKS.find(item=>item.id===point.id);
     const pinned = point.id.startsWith('pin:') ? Object.values(points.current).find(value => value?.id === point.id) : null;
@@ -134,7 +141,7 @@ export default function MapsPanel({ tourRequest }: { tourRequest?: TourRouteRequ
   const hasRoute = !!road || !!journey;
   const transitLook = journey ? journeyPresentation(journey) : null;
   const pinProps=(field:Field)=>({field,disabled:busy,active:pickField===field,onPick:()=>{setPickField(pickField===field?null:field);setResults([]);},onDrag:setDrag,onDrop:(x:number,y:number)=>dropPin(x,y,field)});
-  return <section className={`maps-panel ${pickField?'is-picking':''} ${drag?'is-dragging':''}`} aria-label={t('mapRegion')}>
+  return <section ref={panel} onFocus={event => { lastFocus.current = event.target; }} className={`maps-panel ${pickField?'is-picking':''} ${drag?'is-dragging':''}`} aria-label={t('mapRegion')}>
     <MapCanvas ref={map} origin={origin} destination={destination} road={road} journey={journey} collapsed={collapsed} pickField={pickField} onPin={pinAt}/>
     <p className="sr-only" id="map-pin-help">{t('pinHelp')}</p>
     {drag&&<div className={`drag-pin ${drag.field}`} style={{left:drag.x,top:drag.y}} aria-hidden="true">{drag.field==='origin'?'A':'B'}</div>}
@@ -148,13 +155,13 @@ export default function MapsPanel({ tourRequest }: { tourRequest?: TourRouteRequ
         {[origin,destination].some(point=>point?.addressStatus)&&<p className="pin-address-status" role="status">{t([origin,destination].some(point=>point?.addressStatus==='pending')?'findingAddress':[origin,destination].some(point=>point?.addressStatus==='unavailable')?'addressUnavailable':'nearPinnedAddress')}</p>}
         <div className="place-search-actions"><button disabled={busy} onClick={locate}><Icon name="locate" size={16}/>{t('myLocation')}</button><button disabled={busy} onClick={() => { invalidate(); setOrigin(destination); setDestination(origin); setOriginText(destinationText); setDestinationText(originText); }}><Icon name="swap" size={16}/>{t('swap')}</button></div>
       </>}
-      {results.length>0&&<ul className="place-results" aria-label={t(searchingFor==='origin'?'originResults':'destinationResults')}>{results.map(place=><li key={place.id}><button onClick={()=>choose(place)}><span>{place.name}</span><small>{place.address}</small></button></li>)}</ul>}
+      {results.length>0&&<ul className="place-results" tabIndex={-1} aria-label={t(searchingFor==='origin'?'originResults':'destinationResults')}>{results.map(place=><li key={place.id}><button onClick={()=>{choose(place);panel.current?.querySelector<HTMLElement>('.map-submit')?.focus({preventScroll:true});}}><span>{place.name}</span><small>{place.address}</small></button></li>)}</ul>}
       <div className="transport-tabs" aria-label={t('transport')}>{modes.map(item=><button key={item.id} disabled={busy} aria-pressed={mode===item.id} onClick={()=>{setMode(item.id);setRoad(null);setJourney(null);setError('');if(origin&&destination)void plan(item.id);}}><Icon name={item.icon}/>{t(item.text)}</button>)}</div>
       {(!collapsed||!hasRoute||busy)&&<button className="primary wide map-submit" disabled={busy} onClick={()=>void plan()}>{busy?<><i className="spinner"/>{m(progress)}</>:t('findRoute')}</button>}
       {error&&<p className="map-error" role="alert">{m(error)}</p>}
       {!hasRoute&&!busy&&<p className="map-hint">{t('mapHint')}</p>}
     </section>
-    {hasRoute&&<section className={`route-sheet ${expanded?'is-expanded':''} ${transitLook?.transfers.length?'has-transfers':''}`} aria-label={t('journey')}><div className="route-summary"><strong>{road?metersText(road.meters):t('estimatedMinutes',{n:Math.max(1,Math.round(journey!.seconds/60))})}</strong><span>{road?t('minutes',{n:Math.max(1,Math.round(road.seconds/60))}):<>{metersText(journey!.meters)}<br/>{t('transfers',{lines:journey!.boardings,changes:Math.max(0,journey!.boardings-1)})}</>}</span></div>
+    {hasRoute&&<section tabIndex={-1} className={`route-sheet ${expanded?'is-expanded':''} ${transitLook?.transfers.length?'has-transfers':''}`} aria-label={t('journey')}><div className="route-summary"><strong>{road?metersText(road.meters):t('estimatedMinutes',{n:Math.max(1,Math.round(journey!.seconds/60))})}</strong><span>{road?t('minutes',{n:Math.max(1,Math.round(road.seconds/60))}):<>{metersText(journey!.meters)}<br/>{t('transfers',{lines:journey!.boardings,changes:Math.max(0,journey!.boardings-1)})}</>}</span></div>
       {road&&<details onToggle={event=>setExpanded(event.currentTarget.open)}><summary>{t('routeSteps')}</summary><ol className="road-instructions">{road.instructions.map((instruction,i)=><li key={i}>{maneuverText(instruction,locale)}{instruction.meters>0&&<small> ({metersText(instruction.meters)})</small>}</li>)}</ol></details>}
       {journey&&<><div className="route-line-chips">{transitLook!.rides.map((leg,i)=><span className={`line-code ${leg.kind}`} key={i} style={lineStyle(transitLook!.styles.get(leg)!.color)}>{transitLook!.styles.get(leg)!.number} · {t(leg.kind==='metro'?'metroLine':'busLine',{code:leg.line!.code})}</span>)}</div><TransferGuide journey={journey} displayPlace={displayPlace}/><p className="route-description">{t(journey.optimality==='model'?'fastestEstimate':'bestChecked')}</p><button className="journey-expand" aria-expanded={expanded} onClick={()=>setExpanded(!expanded)}>{t(expanded?'collapseJourney':'expandJourney')}</button>{expanded&&<TransitSteps journey={journey} displayPlace={displayPlace}/>}</>}
       <p className="route-footnote">{road?'Valhalla / OpenStreetMap':t('transitFootnote',{date:new Intl.DateTimeFormat(locale,{dateStyle:'medium'}).format(new Date(journey!.updatedAt))})}</p>

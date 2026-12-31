@@ -1,21 +1,27 @@
 // Directions while the visitor keeps changing their mind, in a real browser. Needs `npm run dev`, or `npm run build` and `npm run preview`.
 // Roads, addresses and the visitor's position are made up here; no map service is contacted.
-//   AUDIT_URL=http://127.0.0.1:4173 node scripts/audit-map-panel.mjs
+//   AUDIT_URL=http://127.0.0.1:4173 node scripts/audit-map-panel.mjs [part of a check's name]
 import assert from 'node:assert/strict';
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const base = process.env.AUDIT_URL || 'http://127.0.0.1:5173', checks = [], failures = [];
 const browser = await chromium.launch({ headless: true, args: ['--enable-unsafe-swiftshader'], ...(process.env.CHROMIUM_EXECUTABLE ? { executablePath: process.env.CHROMIUM_EXECUTABLE } : {}) });
-const step = async (name, run, { lostModels = 0, lostPlanner = 0, lostPanel = false, ...options } = {}) => {
+const blank = await browser.newPage(), MAGENTA = Buffer.from((await blank.evaluate(() => { const canvas = document.createElement('canvas'); canvas.width = canvas.height = 256; const context = canvas.getContext('2d'); context.fillStyle = '#ff00ff'; context.fillRect(0, 0, 256, 256); return canvas.toDataURL(); })).split(',')[1], 'base64'); await blank.close();
+const step = async (name, run, { lostModels = 0, lostPlanner = 0, lostPanel = false, lostStreets = false, ...options } = {}) => {
+  if (process.argv[2] && !name.includes(process.argv[2])) return;
   const context = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, serviceWorkers: 'block', ...options }), page = await context.newPage(); page.setDefaultTimeout(20000);
   const errors = [], held = []; page.on('pageerror', error => errors.push(error.message));
   // A plain sheet of paper instead of the streets, and nothing else from the internet.
   await context.route(url => new URL(url).origin !== new URL(base).origin, route => route.request().url().includes('styles/positron') ? route.fulfill({ json: { version: 8, sources: {}, layers: [{ id: 'paper', type: 'background', paint: { 'background-color': '#e8e5d9' } }] } }) : route.abort());
+  // The street style arrives but its tiles do not; the backup tiles are plain magenta.
+  if (lostStreets) await context.route(url => new URL(url).origin !== new URL(base).origin, route => { const url = route.request().url(), headers = { 'access-control-allow-origin': '*' };
+    return url.includes('styles/positron') ? route.fulfill({ headers, json: { version: 8, sources: { openmaptiles: { type: 'vector', tiles: ['https://tiles.openfreemap.org/audit/{z}/{x}/{y}.pbf'], maxzoom: 14 } }, layers: [{ id: 'paper', type: 'background', paint: { 'background-color': '#e8e5d9' } }, { id: 'water', type: 'fill', source: 'openmaptiles', 'source-layer': 'water', paint: { 'fill-color': '#0000ff' } }] } })
+      : /openstreetmap\.fr/.test(url) ? route.fulfill({ headers, contentType: 'image/png', body: MAGENTA }) : route.abort(); });
   if (lostModels) await context.route('**/models/sites/*.glb', route => lostModels-- > 0 ? route.abort() : route.continue());
   if (lostPlanner) await context.route(url => /transit\.worker/.test(url.pathname), route => lostPlanner-- > 0 ? route.abort() : route.continue());
   if (lostPanel) await context.route(url => /MapsPanel/.test(url.pathname), route => route.abort());
   const calls = []; let slow = null; const net = { asked: action => calls.filter(call => call === action).length, hold: action => { slow = action; }, release: async () => { slow = null; await Promise.all(held.splice(0).map(answer => answer())); } };
   await context.route('**/api/rpc', async route => {
-    const data = route.request().postDataJSON(); calls.push(data.action); const json = { 'maps.route': { route: { coordinates: [[data.origin?.lat, data.origin?.lon], [data.destination?.lat, data.destination?.lon]], meters: 420, seconds: 330, instructions: [], provider: 'audit' } }, 'maps.reverse': { address: '1 Audit Street' }, 'maps.search': { places: [] } }[data.action];
+    const data = route.request().postDataJSON(); calls.push(data.action); const json = { 'maps.route': { route: { coordinates: [[data.origin?.lat, data.origin?.lon], [data.destination?.lat, data.destination?.lon]], meters: 420, seconds: 330, instructions: [], provider: 'audit' } }, 'maps.reverse': { address: '1 Audit Street' }, 'maps.search': { places: data.query === 'Ben Thanh' ? [{ id: 'W1', name: 'Ben Thanh', address: '1 Audit Street', lat: 10.7725, lon: 106.698 }] : [] } }[data.action];
     const answer = () => route.fulfill({ json }).catch(() => {});
     if (data.action === slow) held.push(answer); else await answer();
   });
@@ -24,6 +30,12 @@ const step = async (name, run, { lostModels = 0, lostPlanner = 0, lostPanel = fa
   catch (error) { process.exitCode = 1; failures.push(name + ': ' + error.message.split('\n')[0]); }
   finally { await context.close(); }
 };
+// How much of the map is not the plain backup tile.
+const drawnOver = async page => { const shot = (await page.locator('.map-canvas').screenshot()).toString('base64'); return page.evaluate(async shot => {
+  const image = await createImageBitmap(new Blob([Uint8Array.from(atob(shot), c => c.charCodeAt(0))])), canvas = new OffscreenCanvas(image.width, image.height), context = canvas.getContext('2d'); context.drawImage(image, 0, 0);
+  const { data } = context.getImageData(0, 0, image.width, image.height), count = {}; for (let i = 0; i < data.length; i += 16) { const key = [data[i] >> 4, data[i + 1] >> 4, data[i + 2] >> 4].join(); count[key] = (count[key] || 0) + 1; }
+  return 1 - Math.max(...Object.values(count)) / (data.length / 16); }, shot); };
+const focused = page => page.evaluate(() => { const item = document.activeElement; return item.id ? '#' + item.id : '.' + item.className.split(' ')[0]; });
 const submit = page => page.locator('.map-submit'), idle = page => page.waitForFunction(() => { const button = document.querySelector('.map-submit'); return button && !button.disabled; }, null, { timeout: 5000 });
 const type = async (page, id, value) => { await page.locator('#map-' + id).fill(value); await page.locator('#map-' + id).press('Enter'); };
 const ends = async page => { await type(page, 'origin', '10.7798, 106.6999'); await type(page, 'destination', '10.7770, 106.6953'); };
@@ -38,6 +50,17 @@ const moved = page => page.waitForFunction(() => document.querySelector('#map-or
 const desk = { reducedMotion: 'reduce', viewport: { width: 1280, height: 800 }, isMobile: false, hasTouch: false };
 // Three at a time: they all draw on the processor.
 const steps = [
+  () => step('the buildings stand on the backup tiles too', async page => {
+    await page.waitForFunction(() => +document.querySelector('.map-canvas').dataset.modelsDrawn > 0, null, { timeout: 20000 }); await page.waitForTimeout(6000);
+    await page.addStyleTag({ content: '.maps-panel>:not(.map-canvas,:has(.map-canvas)),.maplibregl-control-container,.map-canvas~*{display:none!important}' }); await page.waitForTimeout(300);
+    const share = await drawnOver(page); assert.ok(share > .01, share.toFixed(4) + ' of the map shows anything but tiles');
+  }, { ...desk, lostStreets: true }),
+  () => step('the keyboard goes on from the results of a search', async page => {
+    await type(page, 'origin', 'Ben Thanh'); await page.locator('.place-results').waitFor(); assert.equal(await focused(page), '.place-results');
+    await page.keyboard.press('Tab'); await page.keyboard.press('Enter'); await page.locator('.place-results').waitFor({ state: 'detached' }); assert.equal(await focused(page), '.primary');
+    await type(page, 'destination', 'nowhere'); await page.locator('.map-error').waitFor(); assert.equal(await focused(page), '#map-destination');
+    await type(page, 'destination', '10.7770, 106.6953'); await submit(page).focus(); await page.keyboard.press('Enter'); await page.locator('.route-sheet').waitFor(); assert.equal(await focused(page), '.route-sheet');
+  }, desk),
   () => step('a map that cannot load while online does not say that the visitor is offline', async page => {
     const notice = page.locator('.map-loading [role=alert]'); await notice.waitFor(); assert.match(await notice.innerText(), /Street map unavailable/); await page.locator('.map-loading button').waitFor();
   }, { lostPanel: true }),

@@ -84,7 +84,7 @@ export default forwardRef<MapHandle, Props>(function MapCanvas(props, ref) {
     instance.on('pitchend', () => { if (alive) setTilted(instance.getPitch() > 5); });
     instance.on('rotateend', () => { if (alive) setBearing(instance.getBearing()); });
     const baseSource = () => fallback ? 'basemap' : 'openmaptiles';
-    const switchToFallback = () => { fallback = true; hadTileError = false; hasBaseContent = false; setLoaded(false); instance.setStyle(fallbackStyle()); };
+    const switchToFallback = () => { fallback = true; hadTileError = false; hasBaseContent = false; setLoaded(false); instance.setStyle(fallbackStyle(), { diff: false }); }; // A diff leaves the buildings below the new tiles.
     let loadingTimer: ReturnType<typeof setTimeout> | undefined, stallTimer: ReturnType<typeof setTimeout> | undefined;
     const clearTileWatch = () => { for (const timer of [loadingTimer, stallTimer]) if (timer) { clearTimeout(timer); timers.delete(timer); } loadingTimer = undefined; stallTimer = undefined; };
     instance.on('sourcedataloading', event => {
