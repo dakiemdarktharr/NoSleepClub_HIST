@@ -1,4 +1,4 @@
-import { readFile, readdir, writeFile } from 'node:fs/promises';
+import { readFile, readdir, stat, writeFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 const html = await readFile('dist/index.html', 'utf8');
 const assets = await readdir('dist/assets');
@@ -7,7 +7,13 @@ const fonts = assets.filter(name => /^noto-serif-(?!sc-|jp-|kr-).+\.woff2$/.test
 // The pop-up book loads after the shell, so it needs naming here to open offline.
 const book = assets.filter(name => /^stage-.+\.js$/.test(name)).map(name => '/assets/' + name);
 if (!book.length) throw new Error('The pop-up book chunk is missing from the build');
-const files = ['/', ...entry, ...book, ...fonts, '/icon.svg', '/art/indochine-tiles.svg', '/art/dragon.svg', '/guide/post-office.jpg', '/guide/cathedral.jpg', '/guide/palace.jpg'];
+// A device that cannot draw the book shows one still picture for each of its five pages, narrow (n) or wide.
+// It may lose its graphics card, or be turned, only after it went offline, so both sets are stored up front.
+const stills = ['', 'n'].flatMap(size => [0, 1, 2, 3, 4].map(page => `/book/${size}${page}.webp`));
+const STILLS_BUDGET = 1_200_000;
+const stillBytes = (await Promise.all(stills.map(async file => (await stat('dist' + file)).size))).reduce((sum, size) => sum + size, 0);
+if (stillBytes > STILLS_BUDGET) throw new Error(`The still pictures take ${stillBytes} bytes, over the ${STILLS_BUDGET} byte offline budget`);
+const files = ['/', ...entry, ...book, ...stills, ...fonts, '/icon.svg', '/art/indochine-tiles.svg', '/art/dragon.svg', '/guide/post-office.jpg', '/guide/cathedral.jpg', '/guide/palace.jpg'];
 const digest = createHash('sha256').update(html);
 for (const file of files.filter(file => file !== '/')) digest.update(await readFile('dist' + file));
 const version = digest.digest('hex').slice(0, 16);
@@ -27,4 +33,4 @@ self.addEventListener('fetch',event=>{
 });
 `;
 await writeFile('dist/offline-guide.js', worker);
-console.log('Offline guide: ' + files.length + ' public shell/photo/font files; no API, map tiles, room responses or vision weights.');
+console.log('Offline guide: ' + files.length + ' public shell/photo/font files, stills ' + Math.round(stillBytes / 1000) + ' kB; no API, map tiles, room responses or vision weights.');

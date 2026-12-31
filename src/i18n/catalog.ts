@@ -48,6 +48,8 @@ export const catalog = {
   pasteLink: ['Paste a room link', '방 링크 붙여넣기', '粘贴房间链接', 'ルームのリンクを貼り付け', 'Вставьте ссылку на комнату', "Dán link phòng"],
   openRoom: ['Open room', '방 열기', '打开房间', 'ルームを開く', 'Открыть комнату', "Mở phòng"],
   noPlaces: ['No places yet', '등록된 장소가 없습니다', '尚无地点', '場所はまだありません', 'Мест пока нет', "Chưa có khu vực nào"],
+  roomLoading: ['Loading the places in this room…', '이 방의 장소를 불러오는 중…', '正在加载此房间的地点…', 'このルームの場所を読み込み中…', 'Загружаем места этой комнаты…', "Đang tải các khu vực của phòng…"],
+  roomFailed: ['The places in this room could not be loaded. Nothing was deleted.', '이 방의 장소를 불러오지 못했습니다. 삭제된 것은 없습니다.', '无法加载此房间的地点。没有任何内容被删除。', 'このルームの場所を読み込めませんでした。削除されたものはありません。', 'Не удалось загрузить места этой комнаты. Ничего не удалено.', "Chưa tải được các khu vực của phòng. Không có gì bị xóa."],
   noPlacesDev: ['Start the camera, record five seconds, then name the place.', '카메라를 켜고 5초 촬영한 뒤 장소 이름을 입력하세요.', '开启相机，录制五秒，再为地点命名。', 'カメラで5秒録画し、場所の名前を付けてください。', 'Включите камеру, запишите пять секунд и назовите место.', "Bật camera, quay 5 giây rồi đặt tên khu vực."],
   noPlacesUser: ['Open a room link or scan its QR code to load its places.', '방 링크를 열거나 QR 코드를 스캔해 장소를 불러오세요.', '打开房间链接或扫描二维码以加载地点。', 'ルームのリンクを開くかQRを読み取ると、場所が読み込まれます。', 'Откройте ссылку на комнату или отсканируйте QR, чтобы загрузить места.', "Mở link phòng hoặc quét mã QR để tải các địa điểm."],
   coverAlt: ['Reference frame: {name}', '참조 프레임: {name}', '参考帧：{name}', '参照フレーム：{name}', 'Эталонный кадр: {name}', "Khung hình tham chiếu: {name}"],

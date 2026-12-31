@@ -7,7 +7,7 @@ export async function rpc<T>(action: string, data: Record<string, unknown> = {},
     const result = await response.json().catch(() => { throw new Error('Không kết nối được máy chủ.'); });
     if (!response.ok) throw new Error(result.error || 'Không kết nối được máy chủ.');
     return result as T;
-  } catch (error) { if (controller.signal.aborted) throw new Error('Không kết nối được máy chủ.'); throw error; }
+  } catch (error) { if (controller.signal.aborted || error instanceof TypeError) throw new Error('Không kết nối được máy chủ.'); throw error; }
   finally { clearTimeout(timeout); }
 }
 export async function loadCatalog(room: Room, footages: Footage[]) {
@@ -23,8 +23,15 @@ export async function loadCatalog(room: Room, footages: Footage[]) {
   return frames;
 }
 function toBase64(buffer: ArrayBuffer) { let text = ''; for (const byte of new Uint8Array(buffer)) text += String.fromCharCode(byte); return btoa(text); }
+// Clips whose upload broke off while the server could not be told to drop them.
+const abandoned = new Map<string, string>();
 export async function saveFootage(room: Room, video: Blob, frames: Feature[], metadata: { label: string; siteId?: string; background: boolean; kind: 'reference' | 'validation'; duration: number; cover: string }, progress: (value: string) => void) {
   const chunks = Math.ceil(video.size / CHUNK_SIZE);
+  for (const [id, roomId] of abandoned) if (roomId === room.id) {
+    try { await rpc('footage.delete', { footageId: id }, room, true); }
+    catch (error) { if ((error as Error).message !== 'Không tìm thấy footage trong phòng này.') throw error; }
+    abandoned.delete(id);
+  }
   const created = await rpc<{ id: string }>('footage.create', { data: { ...metadata, model: MODEL, size: video.size, chunks, frameCount: frames.length, mime: video.type.startsWith('video/mp4') ? 'video/mp4' : 'video/webm' } }, room, true);
   try {
     for (let n = 0; n < chunks; n++) {
@@ -39,7 +46,7 @@ export async function saveFootage(room: Room, video: Blob, frames: Feature[], me
     return created.id;
   } catch (error) {
     // A failed upload must not become a partial recognition source or consume quota forever.
-    try { await rpc('footage.delete', { footageId: created.id }, room, true); } catch { /* Pending uploads remain visible to their developer for cleanup. */ }
+    try { await rpc('footage.delete', { footageId: created.id }, room, true); } catch { abandoned.set(created.id, room.id); /* Dropped before the next save, so a retry never stores the clip twice. */ }
     throw error;
   }
 }

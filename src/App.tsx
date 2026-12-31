@@ -39,6 +39,8 @@ export default function App() {
   const { route, go } = useRoute(), view = route.view, mode: Mode = view === 'studio' ? 'dev' : 'user';
   const [room, setRoom] = useState<Room | null>(() => restoreRoom());
   const [footages, setFootages] = useState<Footage[]>([]);
+  // What is known about the room's places. An empty list means nothing until the room has answered.
+  const [roomState, setRoomState] = useState<'loading' | 'ready' | 'failed'>(room ? 'loading' : 'ready');
   const [status, setStatus] = useState('');
   const [error, setError] = useState('');
   const [camera, setCamera] = useState(false);
@@ -101,8 +103,11 @@ export default function App() {
   const fail = (value: unknown) => { setError(value instanceof Error ? value.message : String(value)); };
   async function refresh(target = room) {
     if (!target) return [];
-    const data = await rpc<{ footages: Footage[] }>('workspace.get', {}, target);
-    setFootages(data.footages); return data.footages;
+    setRoomState('loading');
+    try {
+      const data = await rpc<{ footages: Footage[] }>('workspace.get', {}, target);
+      setFootages(data.footages); setRoomState('ready'); return data.footages;
+    } catch (error) { setRoomState('failed'); throw error; }
   }
   async function ensureVision() {
     if (!initialization.current) {
@@ -233,7 +238,7 @@ export default function App() {
     if (room?.writeKey) return room;
     const target = await rpc<Room>('workspace.create');
     setRoom(target); setUseRoom(true); activeModelRoom.current = target.id; rememberRoom(target);
-    history.replaceState(null, '', location.pathname + '?room=' + target.id); setFootages([]);
+    history.replaceState(null, '', location.pathname + '?room=' + target.id); setFootages([]); setRoomState('ready');
     return target;
   }
   async function openQR() {
@@ -369,10 +374,14 @@ export default function App() {
       setDraft(null); setLeaving(false); setStatus(`Đã huấn luyện ${trained.classes.filter(item => !item.background).length} khu vực. Mở Camera để thử ngay.`);
     } catch (error) { fail(error); } finally { setBusy(false); }
   }
+  function reloadRoom() {
+    setError('');
+    void refresh().then(clips => { if (room && activeRole.current === 'user' && sourceIsRoom.current) return prewarm(room, clips); }).catch(fail);
+  }
   async function removeFootage(item: Footage) {
     if (!room) return;
     setBusy(true); setError('');
-    try { await rpc('footage.delete', { footageId: item.id }, room, true); await refresh(); setStatus('Đã xóa footage và các mẫu liên quan.'); }
+    try { await rpc('footage.delete', { footageId: item.id }, room, true); setFootages(list => list.filter(other => other.id !== item.id)); setStatus('Đã xóa footage và các mẫu liên quan.'); await refresh(); }
     catch (error) { fail(error); } finally { setBusy(false); }
   }
   async function download(item: Footage) {
@@ -432,6 +441,7 @@ export default function App() {
   }}><Icon name={link.icon} size={20}/><span>{link.label}</span></a>)}</nav>;
   const publicCamera = mode === 'user' && !useRoom;
   const preparing = !modelReady || prediction.reason === emptyPrediction.reason;
+  const roomNotice = roomState === 'loading' ? <p role="status">{t('roomLoading')}</p> : <div className="room-failed"><p>{t('roomFailed')}</p><button disabled={busy} onClick={reloadRoom}>{t('retry')}</button></div>;
   const cameraNote = !camera || mode === 'user' ? '' : !modelReady ? m(status) : m(qualityLabel);
   return <>
     <div ref={appRoot} className={`app-shell view-${view}`}>
@@ -448,7 +458,7 @@ export default function App() {
             {!camera && <div className={`camera-start-page ${publicCamera ? '' : 'is-plain'}`}>
               <h1>{mode === 'dev' ? t('captureTitle') : publicCamera ? tourText(locale, 'recognizes') : t('recognizeTitle')}</h1>
               {publicCamera ? <ul className="targets">{TOUR_SITES.map(site => <li key={site.id}><button onClick={() => changeView({ view: 'walk', stop: site.id })}><img src={site.image} alt="" width="960" height="640"/><span lang={tour.state.language}>{site[tour.state.language].name}</span></button></li>)}</ul>
-                : <p>{mode === 'dev' ? tourText(locale, 'clipNotice') : room ? t('learnedPlaces', {n: learnedCount || labels.size}) : t('joinHint')}</p>}
+                : mode === 'user' && room && roomState !== 'ready' ? roomNotice : <p>{mode === 'dev' ? tourText(locale, 'clipNotice') : room ? t('learnedPlaces', {n: learnedCount || labels.size}) : t('joinHint')}</p>}
               <button className="primary camera-start" disabled={busy} onClick={() => void openCamera()}><Icon name="camera" size={20}/><span>{t('startCamera')}</span></button>
             </div>}
             {camera && <div className="camera-topline"><span className="camera-state" role="status">{recording ? `${seconds(elapsed)} / 00:05` : cameraNote}</span><div className="camera-actions"><button aria-label={t('switchCamera')} disabled={locked} onClick={() => { facing.current = facing.current === 'environment' ? 'user' : 'environment'; void openCamera(); }}><Icon name="flip"/></button><button aria-label={t('stopCamera')} disabled={recording || busy} onClick={stopCamera}><Icon name="close"/></button></div></div>}
@@ -467,7 +477,8 @@ export default function App() {
       {mode === 'user' && <LanguageChoices onChoose={value => tour.dispatch({ type: 'language', language: value === 'vi' ? 'vi' : 'en' })}/>}
       {mode === 'user' && room && <label className="tour-source-choice"><span>{tourText(locale, 'cameraSet')}</span><select value={useRoom ? 'room' : 'public'} onChange={event => { stopCamera(); activeModelRoom.current = null; preparation.current = null; sourceIsRoom.current = event.target.value === 'room'; setUseRoom(sourceIsRoom.current); setLearnedCount(0); setStatus(''); if (sourceIsRoom.current) void refresh(room).catch(fail); }}><option value="public">{tourText(locale, 'publicSet')}</option><option value="room">{tourText(locale, 'roomSet')}</option></select></label>}
       {!room && <form className="join-form" onSubmit={join}><label htmlFor="join-link">{t('roomLink')}</label><div className="input-action"><input id="join-link" type="url" onInvalid={event=>event.currentTarget.setCustomValidity(t('validRoomLink'))} value={joinLink} onChange={event => {event.currentTarget.setCustomValidity('');setJoinLink(event.target.value);}} placeholder={t('pasteLink')} required/><button type="submit" aria-label={t('openRoom')}><Icon name="chevron"/></button></div></form>}
-      {!footages.length && (mode === 'dev' || useRoom) && <div className="empty-library"><h3>{t('noPlaces')}</h3><p>{mode === 'dev' ? t('noPlacesDev') : t('noPlacesUser')}</p></div>}
+      {room && roomState !== 'ready' && (mode === 'dev' || useRoom) && <div className="empty-library">{roomNotice}</div>}
+      {!footages.length && (!room || roomState === 'ready') && (mode === 'dev' || useRoom) && <div className="empty-library"><h3>{t('noPlaces')}</h3><p>{mode === 'dev' ? t('noPlacesDev') : t('noPlacesUser')}</p></div>}
       {(mode === 'dev' || useRoom) && <div className="footage-list">{footages.map(item => <article className="footage" key={item.id}><img src={item.cover} alt={t('coverAlt', {name: item.label})}/><div className="footage-copy"><h3>{item.label}</h3><p>{seconds(item.duration)} / {t('frames', {n: item.frameCount})}</p><small>{item.status === 'pending' ? t('pendingUpload') : item.kind === 'validation' ? t('validation') : item.background ? t('background') : t('reference')}</small>{mode === 'dev' && <div className="footage-actions">{item.status === 'ready' && <button disabled={busy} onClick={() => void download(item)}>{t('downloadVideo')}</button>}<button disabled={busy} onClick={() => void removeFootage(item)}>{t('delete')}</button></div>}</div></article>)}</div>}
       {mode === 'user' && room && useRoom && <button className="wide" disabled={busy} onClick={() => { setBusy(true); startRecognition(true).catch(fail).finally(() => setBusy(false)); }}>{t('refreshReferences')}</button>}
       {mode === 'dev' && <details className="advanced-tools"><summary>{t('trainTest')}</summary><p>{t('trainTestHint')}</p><button className="wide" disabled={busy || !referenceClips.some(item => item.frameCount > 0)} onClick={() => void trainSaved()}>{t('retrain')}</button><button className="wide" disabled={busy || !readyClips.some(item => item.kind === 'validation')} onClick={() => void evaluate()}>{t('evaluate')}</button>{report && <p className="evaluation-report">{m(report)}</p>}<p>{t('lastCapture', {clear: sampleCount, skipped})}</p></details>}
