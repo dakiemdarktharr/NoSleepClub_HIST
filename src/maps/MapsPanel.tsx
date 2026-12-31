@@ -19,7 +19,7 @@ const metersText = (meters: number) => meters >= 1000 ? `${(meters / 1000).toFix
 const inside = (point: Place) => point.lat >= 10.25 && point.lat <= 11.4 && point.lon >= 106.15 && point.lon <= 107.4;
 export default function MapsPanel({ tourRequest }: { tourRequest?: TourRouteRequest | null } = {}) {
   const {t,m,locale}=useLocale();
-  const [pickField,setPickField]=useState<Field|null>(null),[drag,setDrag]=useState<{x:number;y:number;field:Field}|null>(null);
+  const [pickField,setPickField]=useState<Field|null>(null),[pickByKey,setPickByKey]=useState(false),[drag,setDrag]=useState<{x:number;y:number;field:Field}|null>(null);
   const [origin, setOrigin] = useState<Place | null>(null), [destination, setDestination] = useState<Place | null>(null);
   const [originText, setOriginText] = useState(''), [destinationText, setDestinationText] = useState('');
   const [mode, setMode] = useState<TravelMode>('walk'), [busy, setBusy] = useState(false), [progress, setProgress] = useState('');
@@ -36,6 +36,17 @@ export default function MapsPanel({ tourRequest }: { tourRequest?: TourRouteRequ
     const found = panel.current?.querySelector<HTMLElement>('.place-results') || panel.current?.querySelector<HTMLElement>('.route-sheet');
     (found || lastFocus.current).focus({ preventScroll: true });
   }, [busy]);
+  // While a point is picked the search sheet is hidden. The keyboard moves to the map and afterwards back to the pin.
+  const picking = useRef<Field | null>(null);
+  useEffect(() => {
+    if (!pickField) { const field = picking.current; picking.current = null; if (field) panel.current?.querySelector<HTMLElement>('.pin-handle.' + field)?.focus({ preventScroll: true }); return; }
+    picking.current = pickField; if (pickByKey) map.current?.focus();
+    const key = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setPickField(null);
+      const point = event.key === 'Enter' && (event.target as HTMLElement).tagName === 'CANVAS' && map.current?.center(); if (point) { event.preventDefault(); pinAt(point.lat, point.lon, pickField); } // Otherwise the same key presses the pin button, which has the focus next.
+    };
+    document.addEventListener('keydown', key); return () => document.removeEventListener('keydown', key);
+  }, [pickField]);
   function displayPlace(point:Place):Place {
     const preset=LANDMARKS.find(item=>item.id===point.id);
     const pinned = point.id.startsWith('pin:') ? Object.values(points.current).find(value => value?.id === point.id) : null;
@@ -134,18 +145,19 @@ export default function MapsPanel({ tourRequest }: { tourRequest?: TourRouteRequ
         }, from, to, (i, count) => setProgress(`Đang kiểm tra đường đi bộ ${i}/${count}…`));
         if (current === generation.current && mounted.current) { setJourney(result); setExpanded(true); }
       }
-      if (mounted.current && current === generation.current) setCollapsed(true);
+      if (mounted.current && current === generation.current) { setCollapsed(true); setError(''); }
     } catch (error) { if (mounted.current && current === generation.current) setError((error as Error).message); }
     finally { if (mounted.current && current === generation.current) setBusy(false); }
   }
   const hasRoute = !!road || !!journey;
   const transitLook = journey ? journeyPresentation(journey) : null;
-  const pinProps=(field:Field)=>({field,disabled:busy,active:pickField===field,onPick:()=>{setPickField(pickField===field?null:field);setResults([]);},onDrag:setDrag,onDrop:(x:number,y:number)=>dropPin(x,y,field)});
+  const pinProps=(field:Field)=>({field,disabled:busy,active:pickField===field,onPick:(byKey:boolean)=>{setPickByKey(byKey);setPickField(pickField===field?null:field);setResults([]);setError('');},onDrag:setDrag,onDrop:(x:number,y:number)=>dropPin(x,y,field)});
   return <section ref={panel} onFocus={event => { lastFocus.current = event.target; }} className={`maps-panel ${pickField?'is-picking':''} ${drag?'is-dragging':''}`} aria-label={t('mapRegion')}>
     <MapCanvas ref={map} origin={origin} destination={destination} road={road} journey={journey} collapsed={collapsed} pickField={pickField} onPin={pinAt}/>
     <p className="sr-only" id="map-pin-help">{t('pinHelp')}</p>
     {drag&&<div className={`drag-pin ${drag.field}`} style={{left:drag.x,top:drag.y}} aria-hidden="true">{drag.field==='origin'?'A':'B'}</div>}
-    {pickField&&<div className="pin-prompt" role="status"><span>{t(pickField==='origin'?'pickOrigin':'pickDestination')}</span><button onClick={()=>setPickField(null)}>{t('cancel')}</button></div>}
+    {pickField&&pickByKey&&<div className="pick-cross" aria-hidden="true"/>}
+    {pickField&&<div className={`pin-prompt ${pickByKey?'by-key':''}`} role="status"><span>{t(pickField==='origin'?'pickOrigin':'pickDestination')}{pickByKey&&' '+t('pickByKey')}{error&&<strong>{m(error)}</strong>}</span><button onClick={()=>setPickField(null)}>{t('cancel')}</button></div>}
     <section className="map-search-sheet" aria-label={t('directions')}><h1>{t('whereNext')}</h1>
       {collapsed && hasRoute ? <div className="collapsed-route"><p><strong>{origin?.name}</strong><br/>{destination?.name}</p><button onClick={() => setCollapsed(false)}>{t('edit')}</button></div> : <>
         <div className="route-fields">

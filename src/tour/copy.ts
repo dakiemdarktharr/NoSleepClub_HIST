@@ -11,7 +11,7 @@ const copy = {
   look: ['Take a moment', '잠시 둘러보기', '驻足看看', '少し眺めて', 'Оглядитесь', 'Dừng một chút'],
   listen: ['Listen', '듣기', '收听', '聴く', 'Слушать', 'Nghe thuyết minh'],
   stopAudio: ['Stop audio', '음성 중지', '停止播放', '音声を停止', 'Остановить аудио', 'Dừng đọc'],
-  noVoice: ['No voice for this language is available on this device. The full text is below.', '기기에 이 언어의 음성이 없습니다. 아래 글을 읽어주세요.', '此设备没有该语言的语音，请阅读下方全文。', 'この言語の音声がありません。以下の本文をご覧ください。', 'На устройстве нет голоса для этого языка. Полный текст приведён ниже.', 'Thiết bị chưa có giọng đọc cho ngôn ngữ này. Bạn vẫn có thể đọc toàn bộ nội dung bên dưới.'],
+  noVoice: ['No voice for this language is available on this device. The full text is above.', '기기에 이 언어의 음성이 없습니다. 위의 글을 읽어주세요.', '此设备没有该语言的语音，请阅读上方全文。', 'この言語の音声がありません。上の本文をご覧ください。', 'На устройстве нет голоса для этого языка. Полный текст приведён выше.', 'Thiết bị chưa có giọng đọc cho ngôn ngữ này. Bạn vẫn có thể đọc toàn bộ nội dung bên trên.'],
   guideLanguage: ['Guide language', '안내 언어', '讲解语言', '解説の言語', 'Язык рассказа', 'Ngôn ngữ thuyết minh'],
   directions: ['Directions to this stop', '이 지점으로 길찾기', '前往此站', 'ここへの経路', 'Маршрут к остановке', 'Đường tới điểm này'],
   scan: ['Identify with camera', '카메라로 확인', '用相机识别', 'カメラで確認', 'Определить камерой', 'Nhận diện bằng camera'],

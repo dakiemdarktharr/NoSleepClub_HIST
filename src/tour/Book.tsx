@@ -90,6 +90,7 @@ export default function Book({ state, dispatch, persisted, active, stop, scrolle
     if (left !== null && wanted === spreadNow.current && place.current.width === innerWidth) scrollTo({ top: left, behavior: 'instant' }); else turnTo(wanted, true);
     book.current?.resize(); book.current?.show(true); measure();
   }, [active]);
+  useEffect(() => { if (!active) setRestart(false); }, [active]);
   useEffect(() => { if (active && !scrolled && spreadOf(stop) !== spreadNow.current) turnTo(spreadOf(stop)); }, [stop, scrolled]);
   // A button that turned pages leaves the keyboard on the page it opened.
   useEffect(() => {

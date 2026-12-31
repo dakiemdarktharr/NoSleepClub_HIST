@@ -121,6 +121,7 @@ export const catalog = {
   originPin: ['Place origin on map', '지도에 출발지 지정', '在地图上设置出发地', '地図で出発地を指定', 'Указать отправление на карте', "Đặt điểm đi trên bản đồ"],
   destinationPin: ['Place destination on map', '지도에 목적지 지정', '在地图上设置目的地', '地図で目的地を指定', 'Указать пункт назначения на карте', "Đặt nơi đến trên bản đồ"],
   pinHelp: ['Drag this pin onto the map, or tap to select a point.', '핀을 지도로 드래그하거나 눌러 위치를 선택하세요.', '将图钉拖到地图上，或点击后选择位置。', 'ピンを地図にドラッグするか、タップして場所を選んでください。', 'Перетащите метку на карту или нажмите и выберите точку.', "Kéo ghim lên bản đồ, hoặc chạm để chọn một điểm."],
+  pickByKey: ['Or move the map with the arrow keys and press Enter to choose the cross.', '또는 화살표 키로 지도를 움직이고 Enter 키를 눌러 십자 표시 위치를 선택하세요.', '也可用方向键移动地图，再按 Enter 选择十字所在位置。', 'または矢印キーで地図を動かし、Enterキーで十字の位置を選んでください。', 'Или сдвигайте карту стрелками и нажмите Enter, чтобы выбрать точку под крестом.', "Hoặc di chuyển bản đồ bằng phím mũi tên rồi nhấn Enter để chọn điểm ở dấu chữ thập."],
   pickOrigin: ['Tap the map to set your origin.', '지도를 눌러 출발지를 지정하세요.', '点击地图以设置出发地。', '地図をタップして出発地を指定してください。', 'Нажмите на карту, чтобы задать отправление.', "Chạm lên bản đồ để đặt điểm đi."],
   pickDestination: ['Tap the map to set your destination.', '지도를 눌러 목적지를 지정하세요.', '点击地图以设置目的地。', '地図をタップして目的地を指定してください。', 'Нажмите на карту, чтобы задать назначение.', "Chạm lên bản đồ để đặt nơi đến."],
   cancel: ['Cancel', '취소', '取消', 'キャンセル', 'Отмена', "Hủy"],

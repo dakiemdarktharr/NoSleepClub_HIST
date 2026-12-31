@@ -6,7 +6,7 @@ const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright')
 const base = process.env.AUDIT_URL || 'http://127.0.0.1:5173', checks = [], failures = [];
 const browser = await chromium.launch({ headless: true, args: ['--enable-unsafe-swiftshader'], ...(process.env.CHROMIUM_EXECUTABLE ? { executablePath: process.env.CHROMIUM_EXECUTABLE } : {}) });
 const blank = await browser.newPage(), MAGENTA = Buffer.from((await blank.evaluate(() => { const canvas = document.createElement('canvas'); canvas.width = canvas.height = 256; const context = canvas.getContext('2d'); context.fillStyle = '#ff00ff'; context.fillRect(0, 0, 256, 256); return canvas.toDataURL(); })).split(',')[1], 'base64'); await blank.close();
-const step = async (name, run, { lostModels = 0, lostPlanner = 0, lostPanel = false, lostStreets = false, ...options } = {}) => {
+const step = async (name, run, { lostModels = 0, lostPlanner = 0, lostPanel = false, lostStreets = false, holdBackup = false, ...options } = {}) => {
   if (process.argv[2] && !name.includes(process.argv[2])) return;
   const context = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, serviceWorkers: 'block', ...options }), page = await context.newPage(); page.setDefaultTimeout(20000);
   const errors = [], held = []; page.on('pageerror', error => errors.push(error.message));
@@ -26,6 +26,8 @@ const step = async (name, run, { lostModels = 0, lostPlanner = 0, lostPanel = fa
     if (data.action === slow) held.push(answer); else await answer();
   });
   await page.addInitScript(() => { window.positions = []; Object.defineProperty(navigator.geolocation, 'getCurrentPosition', { value: found => { window.positions.push(() => found({ coords: { latitude: 10.7731, longitude: 106.7032 } })); } }); });
+  // The change to the backup tiles waits for the check instead of the clock.
+  if (holdBackup) await page.addInitScript(() => { const wait = window.setTimeout; window.setTimeout = (run, time, ...values) => time === 8000 ? (window.useBackup = run, 0) : wait(run, time, ...values); });
   try { await page.goto(base + '/map'); if (!lostPanel) { await page.locator('#map-destination').waitFor(); await page.locator('.maplibregl-canvas').waitFor(); } await run(page, net); assert.deepEqual(errors, []); checks.push(name); }
   catch (error) { process.exitCode = 1; failures.push(name + ': ' + error.message.split('\n')[0]); }
   finally { await context.close(); }
@@ -36,6 +38,7 @@ const drawnOver = async page => { const shot = (await page.locator('.map-canvas'
   const { data } = context.getImageData(0, 0, image.width, image.height), count = {}; for (let i = 0; i < data.length; i += 16) { const key = [data[i] >> 4, data[i + 1] >> 4, data[i + 2] >> 4].join(); count[key] = (count[key] || 0) + 1; }
   return 1 - Math.max(...Object.values(count)) / (data.length / 16); }, shot); };
 const focused = page => page.evaluate(() => { const item = document.activeElement; return item.id ? '#' + item.id : '.' + item.className.split(' ')[0]; });
+const focusOn = (page, selector) => page.waitForFunction(selector => document.activeElement.matches(selector), selector, { timeout: 3000 });
 const submit = page => page.locator('.map-submit'), idle = page => page.waitForFunction(() => { const button = document.querySelector('.map-submit'); return button && !button.disabled; }, null, { timeout: 5000 });
 const type = async (page, id, value) => { await page.locator('#map-' + id).fill(value); await page.locator('#map-' + id).press('Enter'); };
 const ends = async page => { await type(page, 'origin', '10.7798, 106.6999'); await type(page, 'destination', '10.7770, 106.6953'); };
@@ -60,6 +63,33 @@ const steps = [
     await page.keyboard.press('Tab'); await page.keyboard.press('Enter'); await page.locator('.place-results').waitFor({ state: 'detached' }); assert.equal(await focused(page), '.primary');
     await type(page, 'destination', 'nowhere'); await page.locator('.map-error').waitFor(); assert.equal(await focused(page), '#map-destination');
     await type(page, 'destination', '10.7770, 106.6953'); await submit(page).focus(); await page.keyboard.press('Enter'); await page.locator('.route-sheet').waitFor(); assert.equal(await focused(page), '.route-sheet');
+  }, desk),
+  () => step('a route that arrives while the map changes to its backup tiles does not empty the page', async page => {
+    await ends(page); await page.locator('.map-pin.destination').waitFor(); await page.waitForFunction(() => window.useBackup);
+    // Exactly between the drawing of the panel and that of the map, where a timer can fire on a slow phone.
+    await page.evaluate(() => { for (const name of ['appendChild', 'insertBefore']) { const add = Node.prototype[name]; Node.prototype[name] = function (node, ...rest) { const added = add.call(this, node, ...rest); if (window.useBackup && node.matches?.('.route-sheet')) { const use = window.useBackup; window.useBackup = null; use(); } return added; }; } });
+    await submit(page).click(); await page.waitForTimeout(1500); await page.locator('.route-sheet').waitFor({ timeout: 3000 }); await page.locator('.map-pin.destination').waitFor({ timeout: 3000 });
+  }, { ...desk, holdBackup: true }),
+  () => step('directions asked for on the walk show both pins beside the search sheet', async page => {
+    await page.waitForFunction(() => !document.querySelector('.map-view-controls button').disabled); await page.locator('.bottom-nav a').first().tap(); await page.waitForFunction(() => location.pathname === '/'); await page.waitForTimeout(1200);
+    await page.locator('.tags button').nth(1).tap(); await page.waitForFunction(() => location.pathname === '/walk/cathedral'); await page.waitForTimeout(2000); await page.locator('.leaflet').nth(1).locator('.look-actions button').first().tap();
+    await page.locator('.route-sheet').waitFor(); await page.waitForTimeout(1500); await still(page);
+    const top = await page.evaluate(() => document.querySelector('.map-search-sheet').getBoundingClientRect().bottom), bottom = await page.evaluate(() => document.querySelector('.route-sheet').getBoundingClientRect().top);
+    for (const pin of ['.map-pin:not(.destination)', '.map-pin.destination']) { const { y } = await center(page, pin); assert.ok(y > top && y < bottom, `${pin} at ${Math.round(y)}, free from ${Math.round(top)} to ${Math.round(bottom)}`); }
+  }),
+  () => step('a point outside the area is refused where the visitor can read it', async page => {
+    await page.waitForFunction(() => !document.querySelector('.map-view-controls button').disabled); for (let i = 0; i < 9; i++) { await page.locator('.map-view-controls button').nth(3).tap(); await page.waitForTimeout(150); }
+    await page.locator('.pin-handle.origin').tap(); await page.locator('.pin-prompt').waitFor(); await page.touchscreen.tap(30, 700); await page.locator('.pin-prompt strong').waitFor({ timeout: 3000 });
+  }, { reducedMotion: 'reduce' }),
+  () => step('a point is picked on the map with the keyboard alone', async page => {
+    await page.waitForFunction(() => !document.querySelector('.map-view-controls button').disabled); await page.locator('.pin-handle.origin').focus(); await page.keyboard.press('Enter'); await page.locator('.pick-cross').waitFor({ timeout: 3000 }); await focusOn(page, '.maplibregl-canvas');
+    await page.keyboard.press('Escape'); await page.locator('.pin-prompt').waitFor({ state: 'detached' }); await focusOn(page, '.pin-handle.origin');
+    await page.keyboard.press('Enter'); await page.locator('.pick-cross').waitFor(); await page.keyboard.press('ArrowRight'); await page.waitForTimeout(500); await page.keyboard.press('Enter'); await moved(page); await focusOn(page, '.pin-handle.origin'); assert.equal(await page.locator('.pin-prompt').count(), 0, 'Picking started again');
+    const pin = await center(page, '.map-pin'), map = await page.locator('.map-canvas').boundingBox(); assert.ok(pin.x > map.x && pin.x < map.x + map.width);
+  }, desk),
+  () => step('a press on a pin that slips a little is still a press', async page => {
+    await page.locator('#map-origin').fill('Ben Thanh'); const { x, y } = await center(page, '.pin-handle.origin'); await page.mouse.move(x, y); await page.mouse.down(); await page.mouse.move(x + 6, y + 7, { steps: 3 }); await page.mouse.up();
+    await page.locator('.pin-prompt').waitFor({ timeout: 3000 }); assert.equal(await page.locator('#map-origin').inputValue(), 'Ben Thanh');
   }, desk),
   () => step('a map that cannot load while online does not say that the visitor is offline', async page => {
     const notice = page.locator('.map-loading [role=alert]'); await notice.waitFor(); assert.match(await notice.innerText(), /Street map unavailable/); await page.locator('.map-loading button').waitFor();

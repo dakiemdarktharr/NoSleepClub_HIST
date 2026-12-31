@@ -25,7 +25,7 @@ const fallbackStyle = (): StyleSpecification => ({ version: 8, sources: { basema
   { id: 'paper', type: 'background', paint: { 'background-color': '#e5e3d4' } },
   { id: 'streets', type: 'raster', source: 'basemap', paint: { 'raster-fade-duration': 0 } },
 ] });
-export interface MapHandle { unprojectScreen: (x: number, y: number) => { lat: number; lon: number } | null }
+export interface MapHandle { unprojectScreen: (x: number, y: number) => { lat: number; lon: number } | null; center: () => { lat: number; lon: number } | null; focus: () => void }
 type Props = { origin: Place | null; destination: Place | null; road: RoadRoute | null; journey: Journey | null; collapsed: boolean; pickField: Field | null; onPin: (lat: number, lon: number, field: Field) => void };
 
 export default forwardRef<MapHandle, Props>(function MapCanvas(props, ref) {
@@ -33,12 +33,12 @@ export default forwardRef<MapHandle, Props>(function MapCanvas(props, ref) {
   const current = useRef(props); current.current = props;
   const [epoch, setEpoch] = useState(0), [styleEpoch, setStyleEpoch] = useState(0), [loaded, setLoaded] = useState(false), [tilted, setTilted] = useState(true), [bearing, setBearing] = useState(PALACE_CAMERA.bearing);
   const [health, setHealth] = useState<'loading' | 'ready' | 'recovering' | 'failed' | 'unsupported'>('loading');
-  const markers = useRef<Marker[]>([]), pins = useRef<Partial<Record<Field, { marker: Marker; lat: number; lon: number }>>>({}), cameraSignature = useRef(''), healthRef = useRef(health); healthRef.current = health;
+  const markers = useRef<Marker[]>([]), pins = useRef<Partial<Record<Field, { marker: Marker; lat: number; lon: number }>>>({}), cameraSignature = useRef(''), unframed = useRef(false), healthRef = useRef(health); healthRef.current = health;
   useImperativeHandle(ref, () => ({ unprojectScreen(x, y) {
     const bounds = container.current?.getBoundingClientRect(), instance = map.current;
     if (!bounds || !instance || x < bounds.left || x > bounds.right || y < bounds.top || y > bounds.bottom) return null;
     const point = instance.unproject([x - bounds.left, y - bounds.top]); return { lat: point.lat, lon: point.lng };
-  } }), []);
+  }, center() { const point = map.current?.getCenter(); return point ? { lat: point.lat, lon: point.lng } : null; }, focus() { map.current?.getCanvas().focus({ preventScroll: true }); } }), []);
   useEffect(() => {
     let instance: Map, alive = true, fallback = false, retries = 0, retryScheduled = false, hadTileError = false, hasBaseContent = false, recoveryExhausted = false, initialFramed = false;
     const timers = new Set<ReturnType<typeof setTimeout>>();
@@ -115,6 +115,7 @@ export default forwardRef<MapHandle, Props>(function MapCanvas(props, ref) {
     const resize = () => {
       if (!alive) return;
       instance.resize(); instance.triggerRepaint();
+      if (unframed.current && container.current!.clientWidth) { unframed.current = false; setStyleEpoch(value => value + 1); }
       const element = container.current!, sheet = element.parentElement?.querySelector('.map-search-sheet');
       if (sheet) element.parentElement!.style.setProperty('--map-controls-top', Math.max(12, sheet.getBoundingClientRect().bottom - element.getBoundingClientRect().top + 10) + 'px');
     };
@@ -144,7 +145,7 @@ export default forwardRef<MapHandle, Props>(function MapCanvas(props, ref) {
     }) });
   }, [locale, loaded, styleEpoch]);
   useEffect(() => {
-    const instance = map.current; if (!instance || !loaded) return;
+    const instance = map.current; if (!instance || !loaded || !instance.getSource('route')) return; // The backup style is on its way; it draws everything again.
     markers.current.forEach(marker => marker.remove()); markers.current = [];
     const bounds: [number, number][] = [];
     for (const [point, field, letter] of [[props.origin, 'origin', 'A'], [props.destination, 'destination', 'B']] as const) {
@@ -194,7 +195,9 @@ export default forwardRef<MapHandle, Props>(function MapCanvas(props, ref) {
       markers.current.push(new Marker({ element }).setLngLat([point.lon, point.lat]).setPopup(detail).addTo(instance));
     }
     const signature = JSON.stringify([props.origin?.lat, props.origin?.lon, props.destination?.lat, props.destination?.lon, props.road?.meters, props.journey?.seconds, props.collapsed]);
-    if (bounds.length && signature !== cameraSignature.current) {
+    // While the page still turns, the map has no size to fit the route into.
+    if (bounds.length && !container.current!.clientWidth) unframed.current = true;
+    else if (bounds.length && signature !== cameraSignature.current) {
       cameraSignature.current = signature;
       const width = container.current!.clientWidth, height = container.current!.clientHeight, mobile = width <= 760;
       if (bounds.length === 1) instance.easeTo({ center: bounds[0], zoom: 16, duration: 0 });

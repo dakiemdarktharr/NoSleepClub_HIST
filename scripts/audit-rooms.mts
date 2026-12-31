@@ -8,7 +8,7 @@ import { dispatch } from '../server/rpc.js';
 import { memoryDb } from '../tests/memory-db.js';
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const base = process.env.AUDIT_URL || 'http://127.0.0.1:4173', db = memoryDb(), checks: string[] = [], failures: string[] = [], errors: string[] = [];
-type Options = { slowTraining?: number; modelRefused?: boolean; storageBlocked?: boolean };
+type Options = { slowTraining?: number; modelRefused?: boolean; storageBlocked?: boolean; workerGone?: boolean };
 const worker = ({ slowTraining = 20, modelRefused = false }: Options) => `let clips = 0; self.onmessage = ({ data: { id, action, model, sourceIds, t } }) => { if (action === 'restore') clips = model.sourceIds.length;
   const result = action === 'predict' ? { label: 'model of ' + clips, reason: '', similarity: .9, inliers: 40, immediate: true, latencyMs: 5 } : action === 'extract' ? { feature: { t, embedding: Array.from({ length: 384 }, (_, i) => i ? 0 : 1), points: [], descriptors: '', width: 288, height: 512, sharpness: 99, brightness: 99 } }
     : action === 'train' ? { version: 'fewshot-dinov2-v3', featureModel: 'dinov2-small-q8-orb-v1', sourceIds, trainedAt: '2027-01-01T00:00:00Z', classes: [], supports: [] } : true;
@@ -29,7 +29,7 @@ type Net = { calls: string[]; down: boolean; slow: number };
 async function step(name: string, stored: object | null, run: (page: any, net: Net, context: any) => Promise<void>, options: Options = {}) {
   const context = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, reducedMotion: 'reduce', serviceWorkers: 'block' }), net: Net = { calls: [], down: false, slow: 0 };
   await context.route((url: URL) => url.origin !== new URL(base).origin, (route: any) => route.abort());
-  await context.route(/vision\.worker/, (route: any) => route.fulfill({ contentType: 'text/javascript', body: worker(options) }));
+  await context.route(/vision\.worker/, (route: any) => options.workerGone ? route.fulfill({ status: 404, body: '' }) : route.fulfill({ contentType: 'text/javascript', body: worker(options) }));
   await context.route('**/api/rpc', async (route: any) => {
     const body = JSON.parse(route.request().postData()); net.calls.push(body.action); if (net.down) return route.abort('connectionfailed');
     if (net.slow && body.action === 'workspace.get') await new Promise(resolve => setTimeout(resolve, net.slow));
@@ -54,8 +54,9 @@ const close = (page: any) => page.locator('.modal-heading button').click();
 const places = (page: any, ...names: string[]) => page.waitForFunction((names: string[]) => JSON.stringify([...document.querySelectorAll('[role=dialog] .footage h3')].map(item => item.textContent)) === JSON.stringify(names), names);
 const result = (page: any, text: string) => page.locator('.recognition-result strong', { hasText: text }).waitFor();
 const teach = async (page: any) => { await menu(page); await page.locator('.menu-links button').nth(1).click(); await page.waitForFunction(() => location.pathname === '/teach'); };
+const focused = (page: any) => page.evaluate(() => document.activeElement!.className.split(' ')[0] || document.activeElement!.tagName);
 const link = (room: { id: string; readKey: string }) => `${base}/?room=${room.id}#view=${room.readKey}`;
-const own = await makeRoom('My clip'), friend = await makeRoom('Friend clip'), two = await makeRoom('One', 'Two'), pair = await makeRoom('One', 'Two'), mine = await makeRoom('Old clip'), tabs = await makeRoom('One', 'Two');
+const own = await makeRoom('My clip'), friend = await makeRoom('Friend clip'), two = await makeRoom('One', 'Two'), pair = await makeRoom('One', 'Two'), mine = await makeRoom('Old clip'), tabs = await makeRoom('One', 'Two'), keys = await makeRoom('One', 'Two');
 const steps = [
   () => step('after opening a friend\'s room, teaching and its QR code go back to the own room, the camera keeps the friend\'s', own, async (page, net) => {
     await page.goto(link(friend)); await page.locator('.camera-start-page p', { hasText: '1' }).waitFor(); await menu(page); await places(page, 'Friend clip');
@@ -118,6 +119,31 @@ const steps = [
     const other = await context.newPage(); for (const tab of [page, other]) { await tab.goto(base + '/teach'); await menu(tab); await tab.locator('.footage').nth(1).waitFor(); }
     const gone = await page.locator('.footage h3').first().innerText(), remove = (tab: any) => tab.locator('.footage', { hasText: gone }).locator('button', { hasText: 'Delete' }).click();
     for (const tab of [page, other]) { await remove(tab); await tab.locator('.footage', { hasText: gone }).waitFor({ state: 'detached' }); assert.equal(await tab.locator('[role=dialog] .warning').count(), 0); }
+  }),
+  () => step('pressing Stop twice or too late does not lose the clip', own, async page => {
+    await page.addInitScript(() => { const start = MediaRecorder.prototype.start; (window as any).recordings = 0; MediaRecorder.prototype.start = function (...values: any) { (window as any).recordings++; return start.apply(this, values); }; });
+    await page.goto(base + '/teach'); await page.locator('.camera-start').click(); await page.locator('.capture-button').waitFor(); await page.waitForTimeout(500);
+    const box = await page.locator('.capture-button').boundingBox(), x = box.x + box.width / 2, y = box.y + box.height / 2; await page.touchscreen.tap(x, y); await page.waitForTimeout(1500);
+    await page.evaluate(async () => { const button = document.querySelector<HTMLElement>('.capture-button')!; button.click(); await new Promise(resolve => setTimeout(resolve)); button.click(); });
+    await page.locator('#place-name').waitFor(); await page.waitForTimeout(300); await page.touchscreen.tap(x, y); await page.waitForTimeout(300); assert.equal(await page.evaluate(() => (window as any).recordings), 1, 'recorded again behind the dialog');
+    assert.equal(await page.locator('#place-name').count(), 1, 'the clip is gone'); await page.locator('.modal-actions button', { hasText: 'Discard' }).last().click(); await page.locator('.leaving').waitFor();
+    await page.locator('.leaving button').last().click(); await page.locator('#place-name').waitFor({ state: 'detached' });
+  }),
+  () => step('the keyboard goes back to the page after each dialog', keys, async page => {
+    await page.goto(base + '/teach'); await page.locator('.menu-button').focus(); await page.keyboard.press('Enter'); await page.locator('.footage').nth(1).waitFor();
+    await page.locator('[role=dialog] button.wide').first().focus(); await page.keyboard.press('Enter'); await page.locator('.qr-image').waitFor(); await page.keyboard.press('Escape'); await page.waitForTimeout(200); assert.equal(await focused(page), 'menu-button', 'after the QR code');
+    await page.keyboard.press('Enter'); await page.locator('.footage-actions button', { hasText: 'Delete' }).first().focus(); await page.keyboard.press('Enter'); await page.waitForFunction(() => document.querySelectorAll('.footage').length === 1); await page.waitForTimeout(300);
+    assert.equal(await focused(page), 'modal', 'after deleting'); await page.keyboard.press('Escape'); await page.waitForTimeout(200); assert.equal(await focused(page), 'menu-button', 'after the library');
+    await page.locator('.camera-start').click(); await page.locator('.capture-button').waitFor(); await page.waitForTimeout(500); await page.locator('.capture-button').focus(); await page.keyboard.press('Enter'); await page.waitForTimeout(1500); await page.keyboard.press('Enter');
+    await page.locator('#place-name').fill('Three'); await page.keyboard.press('Enter'); await page.locator('#place-name').waitFor({ state: 'detached' }); await page.waitForTimeout(200); assert.notEqual(await focused(page), 'BODY', 'after saving');
+  }),
+  () => step('a page older than the site asks for a reload instead of blaming the connection', own, async page => {
+    await page.goto(base + '/camera'); await page.locator('.camera-start').click(); await page.locator('.error-toast').waitFor(); assert.match(await page.locator('.error-toast').innerText(), /Reload the page/);
+  }, { workerGone: true }),
+  () => step('the Back button closes the question about a new walk', null, async page => {
+    await page.goto(base + '/camera'); await page.locator('.bottom-nav a').first().click(); await page.locator('.cover-foot .primary').click(); await page.waitForFunction(() => location.pathname === '/walk/post-office'); await page.waitForTimeout(400);
+    await page.locator('.leaflet .done').first().click(); await page.waitForTimeout(600); await page.evaluate(() => scrollTo(0, document.body.scrollHeight)); await page.waitForFunction(() => location.pathname === '/walk/end'); await page.waitForTimeout(300);
+    await page.locator('.last-actions button').last().click(); await page.locator('[role=dialog]').waitFor(); await page.goBack(); await page.waitForFunction(() => location.pathname === '/camera'); await page.locator('[role=dialog]').waitFor({ state: 'detached' });
   }),
 ];
 // Three at a time: they all draw on the processor.

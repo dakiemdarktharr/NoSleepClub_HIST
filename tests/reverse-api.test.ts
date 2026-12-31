@@ -22,10 +22,16 @@ describe('public reverse-geocoding RPC',()=>{
   });
   const place={lat:10.777,lon:106.695},requests=[payload,{action:'maps.search',query:'cho ben thanh'},{action:'maps.route',mode:'walk',origin:place,destination:{lat:10.78,lon:106.7}}];
   const broken:[string,()=>unknown][]=[
+    ['a service with too many requests',()=>new Response('{}',{status:429})],
+    ['a service that is down',()=>new Response('{}',{status:502})],
     ['a web page instead of data',()=>new Response('<html>Bad gateway</html>')],
     ['data of another shape',()=>new Response('{"features":[{}],"trip":{}}')],
     ['a connection that stops halfway',()=>new Response(new ReadableStream({start(controller){controller.enqueue(new TextEncoder().encode('{"fea'));controller.error(new DOMException('Timed out','TimeoutError'));}}))],
   ];
+  it('still asks for another point when there is no road between two points',async()=>{
+    vi.stubGlobal('fetch',vi.fn(async()=>new Response('{"error":"No path could be found for input"}',{status:400})));
+    await expect(mapsAction(db,req,requests[2])).rejects.toMatchObject({code:503,message:expect.stringContaining('chọn lại điểm')});
+  });
   it('does not call a damaged route line a database outage',async()=>{
     vi.stubGlobal('fetch',vi.fn(async()=>new Response(JSON.stringify({trip:{summary:{length:1,time:60},legs:[{shape:'_p~i',maneuvers:[]}]}}))));
     await expect(mapsAction(db,req,requests[2])).rejects.toMatchObject({code:503,message:expect.stringContaining('bộ tìm đường')});

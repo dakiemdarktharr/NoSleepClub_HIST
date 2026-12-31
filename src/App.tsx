@@ -1,6 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import QRCode from 'qrcode';
-import { confirmOfferedKey, deleteFootage, downloadFootage, loadCatalog, ownRoom, rememberRoom, restoreRoom, rpc, saveFootage, shareLink, Vision } from './client';
+import { confirmOfferedKey, deleteFootage, downloadFootage, loadCatalog, ownRoom, rememberRoom, restoreRoom, rpc, saveFootage, shareLink, Vision, VISION_OUTDATED } from './client';
 import { predictionFreshness, quality, TemporalGate } from './recognition';
 import { currentModel, selectTrainingFrames, sourceIdsFor } from './fewshot';
 import { readModelCache, writeModelCache } from './model-cache';
@@ -118,7 +118,7 @@ export default function App() {
   async function ensureVision() {
     if (!initialization.current) {
       vision.current = new Vision(setStatus);
-      initialization.current = vision.current.request<void>('init').then(() => { setModelReady(true); setStatus('Bộ nhận diện đã sẵn sàng.'); }).catch(error => { initialization.current = null; vision.current?.close(); vision.current = null; console.error(error); throw new Error('Chưa tải được bộ nhận diện. Kiểm tra kết nối rồi thử lại.'); });
+      initialization.current = vision.current.request<void>('init').then(() => { setModelReady(true); setStatus('Bộ nhận diện đã sẵn sàng.'); }).catch(error => { initialization.current = null; vision.current?.close(); vision.current = null; console.error(error); throw navigator.onLine && error.message === VISION_OUTDATED ? error : new Error('Chưa tải được bộ nhận diện. Kiểm tra kết nối rồi thử lại.'); });
     }
     return initialization.current;
   }
@@ -388,8 +388,7 @@ export default function App() {
     if (captureTimer.current) clearInterval(captureTimer.current);
     if (stopTimer.current) clearTimeout(stopTimer.current);
     recordingNow.current = false; generation.current++;
-    if (recorder.current?.state === 'recording') recorder.current.stop();
-    setRecording(false);
+    if (recorder.current?.state === 'recording') recorder.current.stop(); // Its stop event brings up the clip; until then the button must not start a new one.
   }
   async function submitFootage(event: React.FormEvent) {
     event.preventDefault(); if (!draft || !label.trim()) return;
@@ -546,7 +545,7 @@ export default function App() {
         {!draft.captured.length && <p className="warning">{t('noClearFrames')}</p>}
         <button className="primary wide" disabled={busy || !label.trim() || !draft.captured.length || draft.blob.size > MAX_VIDEO_BYTES}>{busy ? <><i className="spinner"/>{t('learning')}</> : draft.savedId ? t('retryTrain') : t('saveTrain')}</button>
       </form>
-      <div className="modal-actions"><button disabled={busy} onClick={() => saveBlob(draft.blob, `footage.${draft.blob.type.includes('mp4') ? 'mp4' : 'webm'}`)}>{t('downloadVideo')}</button><button disabled={busy} onClick={dropDraft}>{draft.savedId ? t('close') : t('discardVideo')}</button></div>
+      <div className="modal-actions"><button disabled={busy} onClick={() => saveBlob(draft.blob, `footage.${draft.blob.type.includes('mp4') ? 'mp4' : 'webm'}`)}>{t('downloadVideo')}</button><button disabled={busy} onClick={() => { if (draft.savedId) dropDraft(); else setLeaving(true); }}>{draft.savedId ? t('close') : t('discardVideo')}</button></div>
       {busy && <p className="training-status" role="status">{m(status)}</p>}{error && <p className="warning" role="alert">{m(error)}</p>}
     </Modal>}
     {showQR && <Modal title={qrTarget === 'tour' ? tourText(locale, 'share') : room ? t('shareReferences') : t('openApp')} onClose={() => setShowQR(false)}><p>{qrTarget === 'tour' ? tourText(locale, 'intro') : t('qrHint')}</p>{qrImage && <img className="qr-image" src={qrImage} alt={t('qrAlt')}/>}<input aria-label={qrTarget === 'tour' ? tourText(locale, 'share') : t('roomLink')} readOnly value={link} onFocus={event => event.currentTarget.select()}/><div className="qr-actions"><button disabled={!navigator.clipboard} onClick={() => { navigator.clipboard?.writeText(link).then(() => setLinkCopied(true)).catch(fail); }}>{t('copyLink')}</button><button disabled={!qrImage} onClick={() => { const a = document.createElement('a'); a.href = qrImage; a.download = BRAND_FILE + '-QR.png'; a.click(); }}>{t('downloadQR')}</button></div>{linkCopied && <p role="status">{m('Đã sao chép link.')}</p>}{error && <p className="warning" role="alert">{m(error)}</p>}</Modal>}

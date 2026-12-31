@@ -102,6 +102,8 @@ export function restoreRoom(): Room | null {
   } catch { return null; }
 }
 export function shareLink(room?: Room | null) { return room ? `${location.origin}/?room=${room.id}#view=${room.readKey}` : location.origin + '/'; }
+/** The recognition file itself did not arrive, for example because a newer version of the site replaced it. */
+export const VISION_OUTDATED = 'Không mở được bộ nhận diện. Hãy tải lại trang.';
 export class Vision {
   private worker = new Worker(new URL('./vision.worker.ts', import.meta.url), { type: 'module' });
   private sequence = 0;
@@ -113,7 +115,7 @@ export class Vision {
       clearTimeout(waiting.timer);
       this.pending.delete(data.id); data.error ? waiting.reject(new Error(data.error)) : waiting.resolve(data.result);
     };
-    this.worker.onerror = event => { console.error('Vision worker initialization:', event.message); for (const item of this.pending.values()) { clearTimeout(item.timer); item.reject(new Error('Không mở được bộ nhận diện trên thiết bị này. Hãy thử Chrome hoặc Safari phiên bản mới.')); } this.pending.clear(); };
+    this.worker.onerror = event => { console.error('Vision worker initialization:', event.message); for (const item of this.pending.values()) { clearTimeout(item.timer); item.reject(new Error(event.message ? 'Không mở được bộ nhận diện trên thiết bị này. Hãy thử Chrome hoặc Safari phiên bản mới.' : VISION_OUTDATED)); } this.pending.clear(); };
   }
   request<T>(action: string, data: Record<string, unknown> = {}): Promise<T> {
     const id = ++this.sequence;

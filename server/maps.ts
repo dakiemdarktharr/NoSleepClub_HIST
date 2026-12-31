@@ -43,7 +43,8 @@ async function upstreamSlot(db: Db, provider: string) {
 // not an invalid request and not a database outage.
 async function provider<T>(url: string, timeout: number, schema: z.ZodType<T>, unreachable: string, refused = unreachable): Promise<T> {
   const response = await fetch(url, { headers: { 'User-Agent': agent }, signal: AbortSignal.timeout(timeout) }).catch(() => { throw new MapsError(503, unreachable); });
-  if (!response.ok) throw new MapsError(503, refused);
+  // Only these say something about the request itself. A busy or broken provider must not send visitors looking for a better point.
+  if (!response.ok) throw new MapsError(503, [400, 404].includes(response.status) ? refused : unreachable);
   try { return schema.parse(await response.json()); } catch { throw new MapsError(503, unreachable); }
 }
 const NO_PLACES = 'Chưa kết nối được dịch vụ địa điểm. Thử lại hoặc nhập tọa độ.';
