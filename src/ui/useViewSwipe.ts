@@ -9,7 +9,7 @@ export function useViewSwipe(root: RefObject<HTMLElement | null>, enabled: boole
     let start: { id: number; x: number; y: number; at: number } | null = null;
     const begin = (event: TouchEvent) => {
       const target = event.target instanceof Element ? event.target : null;
-      if (event.touches.length !== 1 || !target || target.closest('button,input,textarea,select,a,summary,[role=dialog]') || (!target.closest('[data-swipe-zone]') && !target.closest('.camera-panel'))) { start = null; return; }
+      if (event.touches.length !== 1 || !target || target.closest('button,input,textarea,select,a,summary,[role=dialog]') || !target.closest('.viewfinder')) { start = null; return; }
       const touch = event.touches[0]; start = { id: touch.identifier, x: touch.clientX, y: touch.clientY, at: performance.now() };
     };
     const move = (event: TouchEvent) => {
