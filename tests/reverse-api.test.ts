@@ -20,4 +20,18 @@ describe('public reverse-geocoding RPC',()=>{
     vi.stubGlobal('fetch',vi.fn(async()=>{throw new Error('private upstream detail');}));
     await expect(mapsAction(db,req,payload)).rejects.toMatchObject({code:503});
   });
+  const place={lat:10.777,lon:106.695},requests=[payload,{action:'maps.search',query:'cho ben thanh'},{action:'maps.route',mode:'walk',origin:place,destination:{lat:10.78,lon:106.7}}];
+  const broken:[string,()=>unknown][]=[
+    ['a web page instead of data',()=>new Response('<html>Bad gateway</html>')],
+    ['data of another shape',()=>new Response('{"features":[{}],"trip":{}}')],
+    ['a connection that stops halfway',()=>new Response(new ReadableStream({start(controller){controller.enqueue(new TextEncoder().encode('{"fea'));controller.error(new DOMException('Timed out','TimeoutError'));}}))],
+  ];
+  it('does not call a damaged route line a database outage',async()=>{
+    vi.stubGlobal('fetch',vi.fn(async()=>new Response(JSON.stringify({trip:{summary:{length:1,time:60},legs:[{shape:'_p~i',maneuvers:[]}]}}))));
+    await expect(mapsAction(db,req,requests[2])).rejects.toMatchObject({code:503,message:expect.stringContaining('bộ tìm đường')});
+  });
+  it.each(broken)('blames the map service, not the visitor or the database, for %s',async(_name,answer)=>{
+    vi.stubGlobal('fetch',vi.fn(async()=>answer()));
+    for(const request of requests)await expect(mapsAction(db,req,request)).rejects.toMatchObject({code:503,message:expect.stringMatching(/dịch vụ địa điểm|bộ tìm đường/)});
+  });
 });

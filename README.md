@@ -299,7 +299,7 @@ Refresh the full public dataset with `node scripts/fetch-transit.mjs`. To enrich
 
 Run `npm run audit:transit -- --write` for 119 reproducible graph scenarios (all 90 ordered landmark pairs, 24 directed metro pairs and five mixed feeder cases). It checks direction, board/alight indices, stop counts, transfer limits and the walking budget; the detailed report is written to ignored `.tmp/transit-audit.json`. This graph audit does not verify every street connector or current operation. [Transit time tests](tests/transit-time.test.ts) additionally compare 100 generated small networks against an independent exhaustive oracle and exercise waiting, transfers, road-cost re-ranking and bounded-result labels. See [the release audit](docs/audit-transit-time.md) for live-provider and mobile checks.
 
-The map API caches responses for 24 hours and uses MongoDB leases to space upstream requests by about 1.15 seconds per provider. It allows 150 map requests/IP/hour, with 10-second search and 14-second route timeouts. Community providers serve this free, low-traffic demo; higher traffic needs suitable providers or self-hosting.
+The map API caches responses for 24 hours and uses MongoDB leases to space upstream requests by about 1.2 seconds per provider, in the order they were asked for. It allows 150 map requests/IP/hour, with 10-second search and 14-second route timeouts. Community providers serve this free, low-traffic demo; higher traffic needs suitable providers or self-hosting.
 
 ## Languages and interface
 
