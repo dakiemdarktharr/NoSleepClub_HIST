@@ -6,7 +6,7 @@ import type { Place } from './types';
 export default function DestinationInput({value, disabled, onChange, onSearch, onChoose}: {value:string; disabled:boolean; onChange:(value:string)=>void; onSearch:()=>void; onChoose:(place:Place)=>void}) {
   const {t,locale}=useLocale(); const [open,setOpen]=useState(false),[filter,setFilter]=useState(false),[active,setActive]=useState(-1);
   const root=useRef<HTMLDivElement>(null),input=useRef<HTMLInputElement>(null);
-  const normalize=(text:string)=>text.normalize('NFD').replace(/\p{M}/gu,'').toLowerCase();
+  const normalize=(text:string)=>text.normalize('NFD').replace(/\p{M}/gu,'').toLowerCase().replaceAll('đ','d');
   const options=LANDMARKS.filter(item=>!filter || normalize(item.names.join(' ')+item.local).includes(normalize(value)));
   useEffect(()=>{ if(active>=0) root.current?.querySelector(`#landmark-${active}`)?.scrollIntoView({block:'nearest'}); },[active]);
   const choose=(index:number)=>{if(!options[index])return;onChoose(landmarkPlace(options[index],locale));setOpen(false);setActive(-1);input.current?.focus();};

@@ -86,12 +86,12 @@ function dispose(gl: GL, mesh: GpuMesh) { gl.deleteVertexArray(mesh.vao); gl.del
 export function createSiteModelLayer(onStats: (stats: ModelStats) => void): CustomLayerInterface {
   let map: LibreMap, gl: GL, program: WebGLProgram | null = null, alive = false, inFlight = 0, failed = false;
   let matrixUniform: WebGLUniformLocation | null, bearingUniform: WebGLUniformLocation | null, paperUniform: WebGLUniformLocation | null;
-  const gpu = new globalThis.Map<string, GpuMesh>(), requests = new globalThis.Map<string, AbortController>(), wanted = new globalThis.Map<string, { site: SiteModel; lod: Lod }>();
+  const gpu = new globalThis.Map<string, GpuMesh>(), requests = new globalThis.Map<string, AbortController>(), failures = new globalThis.Map<string, number>(), retry = new Set<string>(), wanted = new globalThis.Map<string, { site: SiteModel; lod: Lod }>();
   const placements = catalog.map(site => siteModelPlacement(site.id)), matrix = new Float32Array(16);
   let previousStats = '';
   function stats(drawn = 0, triangles = 0) {
     if (!alive) return;
-    const value: ModelStats = { state: failed ? 'partial' : inFlight || [...wanted.keys()].some(url => !gpu.has(url)) ? 'loading' : 'ready', loaded: gpu.size, drawn, triangles };
+    const value: ModelStats = { state: failed || [...wanted.keys()].some(url => !gpu.has(url) && failures.has(url) && !inFlight) ? 'partial' : inFlight || [...wanted.keys()].some(url => !gpu.has(url)) ? 'loading' : 'ready', loaded: gpu.size, drawn, triangles };
     const key = JSON.stringify(value); if (key !== previousStats) { previousStats = key; onStats(value); }
   }
   function initialize() {
@@ -102,7 +102,9 @@ export function createSiteModelLayer(onStats: (stats: ModelStats) => void): Cust
   }
   function update() {
     if (!alive || gl.isContextLost()) return;
-    wanted.clear(); const zoom = map.getZoom(), bounds = map.getBounds();
+    // A lost connection may be back by the next settled move. Three failures in a row are final.
+    retry.forEach(url => requests.delete(url)); retry.clear();
+    failed = !program; wanted.clear(); const zoom = map.getZoom(), bounds = map.getBounds();
     // Fetch/parse/upload only on settled camera events, never in the render loop.
     for (const site of catalog) if (modelInView(site, zoom, bounds)) {
       const lod = modelLod(site, zoom), url = site[lod].url; wanted.set(url, { site, lod });
@@ -122,11 +124,11 @@ export function createSiteModelLayer(onStats: (stats: ModelStats) => void): Cust
       void fetch(url, { signal: controller.signal }).then(async response => {
         if (!response.ok) throw new Error('Landmark asset unavailable');
         const buffer = await response.arrayBuffer(); if (buffer.byteLength > 250000) throw new Error('Landmark budget exceeded');
-        const mesh = readLandmarkGLB(buffer); cachedMeshes.set(url, mesh);
+        const mesh = readLandmarkGLB(buffer); cachedMeshes.set(url, mesh); failures.delete(url);
         if (alive && !gl.isContextLost() && wanted.has(url)) gpu.set(url, upload(gl, mesh));
-      }).catch(() => { if (alive) failed = true; }).finally(() => {
+      }).catch(() => { const count = (failures.get(url) || 0) + 1; failures.set(url, count); if (count < 3) retry.add(url); }).finally(() => {
         clearTimeout(timer); inFlight--;
-        // Retain completed request keys to prevent automatic failure retry loops.
+        // Request keys stay until the next settled move, so a failure cannot loop by itself.
         if (alive) { pump(); stats(); map.triggerRepaint(); }
       });
     }

@@ -1,0 +1,78 @@
+// Directions while the visitor keeps changing their mind, in a real browser. Needs `npm run dev`, or `npm run build` and `npm run preview`.
+// Roads, addresses and the visitor's position are made up here; no map service is contacted.
+//   AUDIT_URL=http://127.0.0.1:4173 node scripts/audit-map-panel.mjs
+import assert from 'node:assert/strict';
+const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright');
+const base = process.env.AUDIT_URL || 'http://127.0.0.1:5173', checks = [], failures = [];
+const browser = await chromium.launch({ headless: true, args: ['--enable-unsafe-swiftshader'], ...(process.env.CHROMIUM_EXECUTABLE ? { executablePath: process.env.CHROMIUM_EXECUTABLE } : {}) });
+const step = async (name, run, { lostModels = 0, ...options } = {}) => {
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, serviceWorkers: 'block', ...options }), page = await context.newPage(); page.setDefaultTimeout(20000);
+  const errors = [], held = []; page.on('pageerror', error => errors.push(error.message));
+  // A plain sheet of paper instead of the streets, and nothing else from the internet.
+  await context.route(url => new URL(url).origin !== new URL(base).origin, route => route.request().url().includes('styles/positron') ? route.fulfill({ json: { version: 8, sources: {}, layers: [{ id: 'paper', type: 'background', paint: { 'background-color': '#e8e5d9' } }] } }) : route.abort());
+  if (lostModels) await context.route('**/models/sites/*.glb', route => lostModels-- > 0 ? route.abort() : route.continue());
+  const calls = []; let slow = null; const net = { asked: action => calls.filter(call => call === action).length, hold: action => { slow = action; }, release: async () => { slow = null; await Promise.all(held.splice(0).map(answer => answer())); } };
+  await context.route('**/api/rpc', async route => {
+    const data = route.request().postDataJSON(); calls.push(data.action); const json = { 'maps.route': { route: { coordinates: [[data.origin?.lat, data.origin?.lon], [data.destination?.lat, data.destination?.lon]], meters: 420, seconds: 330, instructions: [], provider: 'audit' } }, 'maps.reverse': { address: '1 Audit Street' }, 'maps.search': { places: [] } }[data.action];
+    const answer = () => route.fulfill({ json }).catch(() => {});
+    if (data.action === slow) held.push(answer); else await answer();
+  });
+  await page.addInitScript(() => { window.positions = []; Object.defineProperty(navigator.geolocation, 'getCurrentPosition', { value: found => { window.positions.push(() => found({ coords: { latitude: 10.7731, longitude: 106.7032 } })); } }); });
+  try { await page.goto(base + '/map'); await page.locator('#map-destination').waitFor(); await page.locator('.maplibregl-canvas').waitFor(); await run(page, net); assert.deepEqual(errors, []); checks.push(name); }
+  catch (error) { process.exitCode = 1; failures.push(name + ': ' + error.message.split('\n')[0]); }
+  finally { await context.close(); }
+};
+const submit = page => page.locator('.map-submit'), idle = page => page.waitForFunction(() => { const button = document.querySelector('.map-submit'); return button && !button.disabled; }, null, { timeout: 5000 });
+const type = async (page, id, value) => { await page.locator('#map-' + id).fill(value); await page.locator('#map-' + id).press('Enter'); };
+const ends = async page => { await type(page, 'origin', '10.7798, 106.6999'); await type(page, 'destination', '10.7770, 106.6953'); };
+// Pulls the pin that is already on the map a little to the side.
+const center = async (page, pin = '.map-pin:not(.destination)') => { const box = await page.locator(pin).boundingBox(); return { x: box.x + box.width / 2, y: box.y + box.height / 2 }; };
+const dragStart = async (page, dx = 45, dy = 30, halfway, pin) => { const { x, y } = await center(page, pin); await page.mouse.move(x, y); await page.mouse.down(); await page.mouse.move(x + dx / 2, y + dy / 2, { steps: 4 }); await halfway?.(); await page.mouse.move(x + dx, y + dy, { steps: 4 }); await page.mouse.up(); };
+// The map moves to show both pins; wait until they rest and the buildings are drawn.
+const still = async page => { for (let last, same = 0; same < 2;) { const now = JSON.stringify([await center(page), await center(page, '.map-pin.destination')]); same = now === last ? same + 1 : 0; last = now; await page.waitForTimeout(250); } };
+const pinned = async page => { await page.locator('.map-pin.destination').waitFor(); await page.waitForFunction(() => document.querySelector('.map-canvas').dataset.siteModels === 'ready'); await still(page); };
+const near = (a, b) => Math.hypot(a.x - b.x, a.y - b.y) < 6;
+const moved = page => page.waitForFunction(() => document.querySelector('#map-origin')?.value === '1 Audit Street');
+const desk = { reducedMotion: 'reduce', viewport: { width: 1280, height: 800 }, isMobile: false, hasTouch: false };
+// Three at a time: they all draw on the processor.
+const steps = [
+  () => step('a pin moved during a search ends that search', async (page, net) => {
+    await ends(page); await pinned(page);
+    net.hold('maps.route'); await submit(page).click(); await page.waitForFunction(() => document.querySelector('.map-submit')?.disabled);
+    await dragStart(page); await moved(page); await idle(page);
+    await net.release(); await page.waitForTimeout(300); assert.equal(await page.locator('.route-summary').count(), 0, 'The old route came back');
+    await submit(page).click(); await page.locator('.route-summary').waitFor();
+  }, desk),
+  () => step('a late position does not replace the start chosen meanwhile', async page => {
+    await ends(page); await pinned(page);
+    await page.locator('.place-search-actions button').first().click(); await page.waitForFunction(() => window.positions.length === 1);
+    await dragStart(page); await moved(page); await page.evaluate(() => window.positions[0]()); await page.waitForTimeout(300);
+    assert.equal(await page.locator('#map-origin').inputValue(), '1 Audit Street'); await idle(page);
+  }, desk),
+  () => step('a pin keeps following the pointer when the address of its last place arrives', async (page, net) => {
+    await ends(page); await pinned(page);
+    net.hold('maps.reverse'); await dragStart(page); await page.waitForFunction(() => /^10\./.test(document.querySelector('#map-origin').value) && document.querySelector('#map-origin').value !== '10.7798, 106.6999'); await still(page);
+    await dragStart(page, 60, -40, async () => { const before = await center(page); await net.release(); await moved(page); assert.ok(near(before, await center(page)), 'The pin left the pointer'); });
+    await page.waitForTimeout(300); assert.equal(net.asked('maps.reverse'), 2, 'The second move was lost');
+  }, desk),
+  () => step('a pin dropped outside the area goes back to its place', async page => {
+    await ends(page); await pinned(page);
+    for (let i = 0; i < 9; i++) { await page.locator('.map-view-controls button').nth(3).click(); await page.waitForTimeout(150); }
+    // Both pins now stand on one spot; the second one is on top.
+    const pin = '.map-pin.destination', before = await center(page, pin); await dragStart(page, 380, 200, undefined, pin); await page.locator('.map-error').waitFor(); await page.waitForTimeout(300);
+    assert.ok(near(before, await center(page, pin)), 'The pin stands where no route can end'); assert.equal(await page.locator('#map-destination').inputValue(), '10.7770, 106.6953');
+  }, desk),
+  () => step('a building that failed to load is tried again after the next move', async page => {
+    const map = page.locator('.map-canvas'); await page.waitForFunction(() => document.querySelector('.map-canvas').dataset.siteModels === 'partial');
+    await page.locator('.map-view-controls button').nth(2).click(); await page.waitForFunction(() => document.querySelector('.map-canvas').dataset.siteModels === 'ready'); assert.ok(+await map.getAttribute('data-models-drawn') > 0);
+  }, { ...desk, lostModels: 2 }),
+  ...[['en', 'My location'], ['ko', '내 위치'], ['vi', 'Vị trí của tôi']].map(([locale, name]) => () => step('my location is named in the chosen language: ' + locale, async page => {
+    await page.locator('.language-select').selectOption(locale); await page.locator('.place-search-actions button').first().tap(); await page.waitForFunction(() => window.positions.length === 1);
+    await page.evaluate(() => window.positions[0]()); await page.waitForFunction(() => document.querySelector('#map-origin')?.value); assert.equal(await page.locator('#map-origin').inputValue(), name);
+  })),
+  () => step('landmarks are found without Vietnamese marks', async page => {
+    for (const [query, name] of [['duc ba', 'Notre'], ['doc lap', 'Independence']]) { await page.locator('#map-destination').fill(query); await page.locator('.landmark-menu').waitFor(); assert.match((await page.locator('#landmark-options').innerText()), new RegExp(name)); }
+  }),
+];
+await Promise.all(Array.from({ length: 3 }, async () => { while (steps.length) await steps.shift()(); }));
+await browser.close(); console.log(JSON.stringify({ checks, failures }, null, 2));
