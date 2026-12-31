@@ -5,13 +5,14 @@ import assert from 'node:assert/strict';
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const base = process.env.AUDIT_URL || 'http://127.0.0.1:5173', checks = [], failures = [];
 const browser = await chromium.launch({ headless: true, args: ['--enable-unsafe-swiftshader'], ...(process.env.CHROMIUM_EXECUTABLE ? { executablePath: process.env.CHROMIUM_EXECUTABLE } : {}) });
-const step = async (name, run, { lostModels = 0, lostPlanner = 0, ...options } = {}) => {
+const step = async (name, run, { lostModels = 0, lostPlanner = 0, lostPanel = false, ...options } = {}) => {
   const context = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, serviceWorkers: 'block', ...options }), page = await context.newPage(); page.setDefaultTimeout(20000);
   const errors = [], held = []; page.on('pageerror', error => errors.push(error.message));
   // A plain sheet of paper instead of the streets, and nothing else from the internet.
   await context.route(url => new URL(url).origin !== new URL(base).origin, route => route.request().url().includes('styles/positron') ? route.fulfill({ json: { version: 8, sources: {}, layers: [{ id: 'paper', type: 'background', paint: { 'background-color': '#e8e5d9' } }] } }) : route.abort());
   if (lostModels) await context.route('**/models/sites/*.glb', route => lostModels-- > 0 ? route.abort() : route.continue());
   if (lostPlanner) await context.route(url => /transit\.worker/.test(url.pathname), route => lostPlanner-- > 0 ? route.abort() : route.continue());
+  if (lostPanel) await context.route(url => /MapsPanel/.test(url.pathname), route => route.abort());
   const calls = []; let slow = null; const net = { asked: action => calls.filter(call => call === action).length, hold: action => { slow = action; }, release: async () => { slow = null; await Promise.all(held.splice(0).map(answer => answer())); } };
   await context.route('**/api/rpc', async route => {
     const data = route.request().postDataJSON(); calls.push(data.action); const json = { 'maps.route': { route: { coordinates: [[data.origin?.lat, data.origin?.lon], [data.destination?.lat, data.destination?.lon]], meters: 420, seconds: 330, instructions: [], provider: 'audit' } }, 'maps.reverse': { address: '1 Audit Street' }, 'maps.search': { places: [] } }[data.action];
@@ -19,7 +20,7 @@ const step = async (name, run, { lostModels = 0, lostPlanner = 0, ...options } =
     if (data.action === slow) held.push(answer); else await answer();
   });
   await page.addInitScript(() => { window.positions = []; Object.defineProperty(navigator.geolocation, 'getCurrentPosition', { value: found => { window.positions.push(() => found({ coords: { latitude: 10.7731, longitude: 106.7032 } })); } }); });
-  try { await page.goto(base + '/map'); await page.locator('#map-destination').waitFor(); await page.locator('.maplibregl-canvas').waitFor(); await run(page, net); assert.deepEqual(errors, []); checks.push(name); }
+  try { await page.goto(base + '/map'); if (!lostPanel) { await page.locator('#map-destination').waitFor(); await page.locator('.maplibregl-canvas').waitFor(); } await run(page, net); assert.deepEqual(errors, []); checks.push(name); }
   catch (error) { process.exitCode = 1; failures.push(name + ': ' + error.message.split('\n')[0]); }
   finally { await context.close(); }
 };
@@ -37,6 +38,9 @@ const moved = page => page.waitForFunction(() => document.querySelector('#map-or
 const desk = { reducedMotion: 'reduce', viewport: { width: 1280, height: 800 }, isMobile: false, hasTouch: false };
 // Three at a time: they all draw on the processor.
 const steps = [
+  () => step('a map that cannot load while online does not say that the visitor is offline', async page => {
+    const notice = page.locator('.map-loading [role=alert]'); await notice.waitFor(); assert.match(await notice.innerText(), /Street map unavailable/); await page.locator('.map-loading button').waitFor();
+  }, { lostPanel: true }),
   () => step('a transit planner that did not load is loaded again on the next search', async page => {
     await type(page, 'origin', '10.7722, 106.6983'); await type(page, 'destination', '10.8020, 106.7415'); await page.locator('.transport-tabs button').nth(2).click();
     await page.locator('.map-error').waitFor(); assert.match(await page.locator('.map-error').innerText(), /unavailable/);

@@ -22,7 +22,7 @@ import type { TourRouteRequest } from './maps/MapsPanel';
 const MapsPanel = lazy(() => import('./maps/MapsPanel').catch(() => ({ default: MapsMissing })));
 function MapsMissing(_: { tourRequest: TourRouteRequest | null }) {
   const { t, locale } = useLocale();
-  return <div className="map-loading"><p role="alert">{tourText(locale, 'offline')}</p><button className="primary" onClick={() => location.reload()}>{t('retry')}</button></div>;
+  return <div className="map-loading"><p role="alert">{navigator.onLine ? t('mapTilesFailed') : tourText(locale, 'offline')}</p><button className="primary" onClick={() => location.reload()}>{t('retry')}</button></div>;
 }
 
 type Draft = { blob: Blob; frames: Feature[]; captured: CapturedFrame[]; duration: number; cover: string; savedId?: string };
