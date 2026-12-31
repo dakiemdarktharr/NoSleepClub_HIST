@@ -29,7 +29,7 @@ const noWebgl = page => page.addInitScript(() => {
 // The picture of the open page is really decoded, not only an element in the page.
 async function still(page, name) {
   await page.locator('.book[data-drawn="still"]').waitFor();
-  const found = await page.waitForFunction(() => { const image = document.querySelector('.stop-cathedral .still'); return image?.complete && { path: new URL(image.src).pathname, width: image.naturalWidth }; }).then(handle => handle.jsonValue());
+  const found = await page.waitForFunction(() => { const image = document.querySelector('.stop-cathedral .still'); return image?.complete && { path: new URL(image.currentSrc || image.src).pathname, width: image.naturalWidth }; }).then(handle => handle.jsonValue());
   assert.equal(found.path, '/book/' + name); assert.ok(found.width > 0, found.path + ' did not load offline');
 }
 async function usable(page) {
@@ -47,6 +47,11 @@ for (const [size, viewport, name] of [['narrow', NARROW, 'n2.webp'], ['wide', WI
 });
 await check('narrow visit, then a wide window', NARROW, async page => {
   await page.setViewportSize(WIDE); await noWebgl(page); await page.goto(base + '/walk/cathedral'); await at(page, 'cathedral'); await still(page, '2.webp');
+});
+await check('turned while the still picture shows', NARROW, async page => {
+  await noWebgl(page); await page.goto(base + '/walk/cathedral'); await at(page, 'cathedral'); await still(page, 'n2.webp');
+  await page.setViewportSize({ width: 844, height: 390 }); await page.waitForTimeout(500); await still(page, '2.webp');
+  await page.setViewportSize(NARROW); await page.waitForTimeout(500); await still(page, 'n2.webp');
 });
 await check('the graphics card is lost while offline', WIDE, async page => {
   await page.evaluate(() => { const canvas = document.querySelector('.stage canvas'); (canvas.getContext('webgl2') || canvas.getContext('webgl')).getExtension('WEBGL_lose_context').loseContext(); }); await still(page, '2.webp');

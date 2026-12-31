@@ -303,7 +303,7 @@ The map API caches responses for 24 hours and uses MongoDB leases to space upstr
 
 ## Languages and interface
 
-Each fresh entry offers English, Vietnamese, Korean, Simplified Chinese, Japanese and Russian. English remains the default. The last choice is highlighted but does not bypass the entry screen. **Library → Language** changes the interface without clearing the current room or reference set.
+The interface is available in English, Vietnamese, Korean, Simplified Chinese, Japanese and Russian. English is the default and the last choice is remembered. The header and **Menu** change the interface without clearing the current room or reference set.
 
 | Language | Display / body fonts |
 | --- | --- |

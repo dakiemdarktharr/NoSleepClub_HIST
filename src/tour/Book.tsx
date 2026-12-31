@@ -105,7 +105,7 @@ export default function Book({ state, dispatch, persisted, active, stop, scrolle
   }
   const names = useMemo(() => TOUR_SITES.map(site => site[state.language].name), [state.language]);
   const face = (index: number) => ({ ref: (node: HTMLElement | null) => { faces.current[index] = node; }, inert: spread !== index });
-  const still = (index: number) => drawn === 'still' && <img className="still" src={`/book/${innerWidth / innerHeight < .82 ? 'n' : ''}${index}.webp`} alt=""/>;
+  const still = (index: number) => drawn === 'still' && <picture><source media="not all and (min-aspect-ratio: 41/50)" srcSet={`/book/n${index}.webp`}/><img className="still" src={`/book/${index}.webp`} alt=""/></picture>;
   return <div className="book" ref={root} data-drawn={drawn}>
     <div className="stage" ref={stage}>
       <header className="face cover" {...face(0)}>{still(0)}

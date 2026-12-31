@@ -23,6 +23,13 @@ describe('published walk state', () => {
     state = tourReducer(state, { type: 'completeStop' });
     expect(state.current).toBe('post-office'); expect(state.phase).toBe('active');
   });
+  it('a finished walk stays finished when a stop is read again, also after an older visit was saved as unfinished', () => {
+    let state = tourReducer(initialTour(), { type: 'start' }); for (const _ of TOUR_SITES) state = tourReducer(state, { type: 'completeStop' });
+    const again = tourReducer(state, { type: 'open', siteId: 'cathedral' });
+    expect(again.phase).toBe('complete'); expect(again.current).toBe('cathedral');
+    expect(parseTour(JSON.stringify({ ...again, phase: 'active' })).phase).toBe('complete');
+    expect(tourReducer(again, { type: 'restart' })).toEqual(initialTour());
+  });
   it('supports an honest early finish and confirms reset through a separate action', () => {
     const state = tourReducer(tourReducer(initialTour('vi'), { type: 'start' }), { type: 'completeStop' });
     const finished = tourReducer(state, { type: 'finish' });
