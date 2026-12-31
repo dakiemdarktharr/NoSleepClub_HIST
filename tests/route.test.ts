@@ -20,4 +20,9 @@ describe('addresses', () => {
     for (const path of ['/camera', '/map', '/teach', '/walk/post-office', '/walk/cathedral', '/walk/palace', '/walk/end']) expect(sources.some(source => source.test(path)), path).toBe(true);
     for (const path of ['/api/rpc', '/api/health', '/assets/index.js', '/models/sites/a.glb']) expect(sources.some(source => source.test(path)), path).toBe(false);
   });
+  it('lets browsers keep the files whose name changes with their content, and no others', () => {
+    const kept = (path: string) => vercel.headers.filter(rule => new RegExp('^' + rule.source.replace(/:\w+/g, '[^/]+') + '$').test(path)).flatMap(rule => rule.headers).some(header => header.key === 'Cache-Control' && /max-age=[1-9]/.test(header.value));
+    expect(kept('/assets/index-HoeIOMDF.js')).toBe(true);
+    for (const path of ['/', '/walk/palace', '/offline-guide.js', '/guide/palace.jpg', '/book/2.webp', '/data/hcm-transit.json', '/api/rpc']) expect(kept(path), path).toBe(false);
+  });
 });

@@ -54,7 +54,10 @@ export default function Book({ state, dispatch, persisted, active, stop, scrolle
     if (nearest !== spreadNow.current) { spreadNow.current = nearest; setSpread(nearest); onStop(stopOf(nearest)); }
   }, [onStop, lay]);
 
+  // Somebody who opens the map or the camera first does not pay for drawing the book behind it.
+  const [wanted, setWanted] = useState(active); useEffect(() => { if (active) setWanted(true); }, [active]);
   useEffect(() => {
+    if (!wanted) return;
     let dead = false, instance: PaperBook | null = null; const host = canvas.current!;
     if (!host) return;
     void import('../book/stage').then(async ({ PaperBook }) => {
@@ -68,7 +71,7 @@ export default function Book({ state, dispatch, persisted, active, stop, scrolle
     const found = () => { if (!dead) setDrawn('live'); };
     host.addEventListener('webglcontextlost', lost); host.addEventListener('webglcontextrestored', found);
     return () => { dead = true; host.removeEventListener('webglcontextlost', lost); host.removeEventListener('webglcontextrestored', found); instance?.dispose(); book.current = null; };
-  }, []);
+  }, [wanted]);
   useEffect(() => {
     const resize = () => { book.current?.resize(); measure(); };
     const move = (event: PointerEvent) => { if (event.pointerType !== 'mouse' || calm()) return; pointer.current = { look: event.clientX / innerWidth * 2 - 1, lean: clamp(event.clientY / innerHeight) }; if (activeNow.current) book.current?.set(pointer.current); };

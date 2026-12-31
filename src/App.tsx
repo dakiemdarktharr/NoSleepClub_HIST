@@ -468,7 +468,7 @@ export default function App() {
             <video ref={video} autoPlay muted playsInline hidden={!camera}/>
             {!camera && <div className={`camera-start-page ${publicCamera ? '' : 'is-plain'}`}>
               <h1>{mode === 'dev' ? t('captureTitle') : publicCamera ? tourText(locale, 'recognizes') : t('recognizeTitle')}</h1>
-              {publicCamera ? <ul className="targets">{TOUR_SITES.map(site => <li key={site.id}><button onClick={() => changeView({ view: 'walk', stop: site.id })}><img src={site.image} alt="" width="960" height="640"/><span lang={tour.state.language}>{site[tour.state.language].name}</span></button></li>)}</ul>
+              {publicCamera ? <ul className="targets">{TOUR_SITES.map(site => <li key={site.id}><button onClick={() => changeView({ view: 'walk', stop: site.id })}><img loading="lazy" src={site.image} alt="" width="960" height="640"/><span lang={tour.state.language}>{site[tour.state.language].name}</span></button></li>)}</ul>
                 : mode === 'user' && room && roomState !== 'ready' ? roomNotice : <p>{mode === 'dev' ? tourText(locale, 'clipNotice') : room ? t('learnedPlaces', {n: learnedCount || labels.size}) : t('joinHint')}</p>}
               <button className="primary camera-start" disabled={busy} onClick={() => void openCamera()}><Icon name="camera" size={20}/><span>{t('startCamera')}</span></button>
             </div>}
