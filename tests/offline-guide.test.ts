@@ -1,20 +1,21 @@
-import { execFileSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { promisify } from 'node:util';
 import { afterEach, describe, expect, it } from 'vitest';
 
 // Builds the worker from a small made-up site and runs it against an in-memory cache and network.
 const ORIGIN = 'https://guide.test', STILLS = ['', 'n'].flatMap(size => [0, 1, 2, 3, 4].map(page => `/book/${size}${page}.webp`));
 const folders: string[] = [];
-function build(change: Record<string, string | null> = {}) {
+async function build(change: Record<string, string | null> = {}) {
   const folder = mkdtempSync(join(tmpdir(), 'nep-pho-offline-')); folders.push(folder);
   const files: Record<string, string | null> = {
     '/index.html': '<script src="/assets/index-a.js"></script><link href="/assets/index-a.css">', '/assets/index-a.js': 'js', '/assets/index-a.css': 'css', '/assets/stage-a.js': 'stage', '/icon.svg': 'icon',
     '/art/indochine-tiles.svg': 'tiles', '/art/dragon.svg': 'dragon', '/guide/post-office.jpg': 'p', '/guide/cathedral.jpg': 'c', '/guide/palace.jpg': 'q', ...Object.fromEntries(STILLS.map(file => [file, 'still ' + file])), ...change
   };
   for (const [file, body] of Object.entries(files)) if (body !== null) { const path = join(folder, 'dist', file); mkdirSync(join(path, '..'), { recursive: true }); writeFileSync(path, body); }
-  execFileSync(process.execPath, [resolve('scripts/build-offline.mjs')], { cwd: folder, stdio: 'pipe' });
+  await promisify(execFile)(process.execPath, [resolve('scripts/build-offline.mjs')], { cwd: folder });
   return readFileSync(join(folder, 'dist/offline-guide.js'), 'utf8');
 }
 afterEach(() => { for (const folder of folders.splice(0)) rmSync(folder, { recursive: true, force: true }); });
@@ -32,23 +33,24 @@ function run(source: string) {
   return { stores, get, offline: () => { online = false; }, install: async () => { let work: Promise<unknown> | undefined; handlers.install({ waitUntil: (value: Promise<unknown>) => { work = value; } }); await work; } };
 }
 
-describe('the offline guide', () => {
+// Every build is a process of its own, which can take seconds to start on a busy computer.
+describe('the offline guide', { timeout: 30000 }, () => {
   it('has every still picture, narrow and wide, without opening one online', async () => {
-    const worker = run(build()); await worker.install(); worker.offline();
+    const worker = run(await build()); await worker.install(); worker.offline();
     expect(await (await worker.get('/walk/cathedral', 'navigate'))!.text()).toBe('/');
     for (const file of STILLS) expect(await (await worker.get(file))!.text()).toBe(file);
   });
   it('stores no API reply, room, map tile or model file', async () => {
-    const worker = run(build()); await worker.install();
+    const worker = run(await build()); await worker.install();
     for (const url of ['/api/health', '/api/room?room=a', '/models/vision.onnx', '/tiles/1/2/3.pbf', '/book/0.webp?room=a']) expect(await worker.get(url)).toBeUndefined();
     const kept = [...worker.stores.values()].flatMap(store => [...store.keys()]);
     expect(kept.filter(file => !/^\/($|assets\/|book\/n?[0-4]\.webp$|guide\/|art\/|icon\.svg$)/.test(file))).toEqual([]);
   });
-  it('gets a new version when only a still picture changes', () => {
-    const version = (source: string) => source.match(/shell-([0-9a-f]{16})/)![1];
-    expect(version(build())).toBe(version(build())); expect(version(build({ '/book/n2.webp': 'redrawn' }))).not.toBe(version(build()));
+  it('gets a new version when only a still picture changes', async () => {
+    const [first, again, redrawn] = (await Promise.all([build(), build(), build({ '/book/n2.webp': 'redrawn' })])).map(source => source.match(/shell-([0-9a-f]{16})/)![1]);
+    expect(again).toBe(first); expect(redrawn).not.toBe(first);
   });
-  it('stops the build when a still picture is missing or the set is too large', () => {
-    expect(() => build({ '/book/3.webp': null })).toThrow(); expect(() => build({ '/book/3.webp': 'x'.repeat(1_200_000) })).toThrow(/offline budget/);
+  it('stops the build when a still picture is missing or the set is too large', async () => {
+    await Promise.all([expect(build({ '/book/3.webp': null })).rejects.toThrow(), expect(build({ '/book/3.webp': 'x'.repeat(1_200_000) })).rejects.toThrow(/offline budget/)]);
   });
 });
