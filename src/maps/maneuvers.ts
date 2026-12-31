@@ -16,7 +16,7 @@ const rows = {
   stairs:['Take the stairs','계단 이용','走楼梯','階段を使う','По лестнице', "Đi cầu thang bộ"],elevator:['Take the elevator','엘리베이터 이용','乘电梯','エレベーターを使う','На лифте', "Đi thang máy"],escalator:['Take the escalator','에스컬레이터 이용','乘扶梯','エスカレーターを使う','На эскалаторе', "Đi thang cuốn"],
   enter:['Enter the building','건물에 들어가기','进入建筑','建物に入る','Войдите в здание', "Đi vào tòa nhà"],leave:['Leave the building','건물에서 나가기','离开建筑','建物を出る','Выйдите из здания', "Đi ra khỏi tòa nhà"],
 } as const;
-const typeKeys:Record<number,keyof typeof rows>={1:'start',2:'start',3:'start',4:'arrive',5:'arrive',6:'arrive',7:'continue',8:'continue',9:'slightRight',10:'right',11:'sharpRight',12:'uturn',13:'uturn',14:'sharpLeft',15:'left',16:'slightLeft',17:'ramp',18:'rampRight',19:'rampLeft',20:'exitRight',21:'exitLeft',22:'continue',23:'keepRight',24:'keepLeft',25:'merge',26:'roundabout',27:'exitRoundabout',28:'ferry',29:'ferryExit',36:'keepRight',37:'keepLeft',38:'elevator',39:'stairs',40:'escalator',41:'enter',42:'leave'};
+const typeKeys:Record<number,keyof typeof rows>={1:'start',2:'start',3:'start',4:'arrive',5:'arrive',6:'arrive',7:'continue',8:'continue',9:'slightRight',10:'right',11:'sharpRight',12:'uturn',13:'uturn',14:'sharpLeft',15:'left',16:'slightLeft',17:'ramp',18:'rampRight',19:'rampLeft',20:'exitRight',21:'exitLeft',22:'continue',23:'keepRight',24:'keepLeft',25:'merge',26:'roundabout',27:'exitRoundabout',28:'ferry',29:'ferryExit',37:'merge',38:'merge',39:'elevator',40:'stairs',41:'escalator',42:'enter',43:'leave'};
 export function maneuverText(item:RoadRoute['instructions'][number],locale:Locale):string {
   if(locale==='en')return item.text;
   const index=LOCALES.indexOf(locale),key=typeKeys[item.type??0]||'continue';

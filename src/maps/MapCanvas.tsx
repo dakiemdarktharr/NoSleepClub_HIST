@@ -33,7 +33,7 @@ export default forwardRef<MapHandle, Props>(function MapCanvas(props, ref) {
   const current = useRef(props); current.current = props;
   const [epoch, setEpoch] = useState(0), [styleEpoch, setStyleEpoch] = useState(0), [loaded, setLoaded] = useState(false), [tilted, setTilted] = useState(true), [bearing, setBearing] = useState(PALACE_CAMERA.bearing);
   const [health, setHealth] = useState<'loading' | 'ready' | 'recovering' | 'failed' | 'unsupported'>('loading');
-  const markers = useRef<Marker[]>([]), cameraSignature = useRef(''), healthRef = useRef(health); healthRef.current = health;
+  const markers = useRef<Marker[]>([]), pins = useRef<Partial<Record<Field, { marker: Marker; lat: number; lon: number }>>>({}), cameraSignature = useRef(''), healthRef = useRef(health); healthRef.current = health;
   useImperativeHandle(ref, () => ({ unprojectScreen(x, y) {
     const bounds = container.current?.getBoundingClientRect(), instance = map.current;
     if (!bounds || !instance || x < bounds.left || x > bounds.right || y < bounds.top || y > bounds.bottom) return null;
@@ -131,7 +131,7 @@ export default forwardRef<MapHandle, Props>(function MapCanvas(props, ref) {
     return () => {
       alive = false; timers.forEach(clearTimeout); observer.disconnect(); document.removeEventListener('visibilitychange', visible); window.removeEventListener('pageshow', resize);
       canvas.removeEventListener('webglcontextlost', lost); canvas.removeEventListener('webglcontextrestored', restored);
-      markers.current.forEach(marker => marker.remove()); markers.current = []; instance.remove(); map.current = null;
+      for (const marker of [...markers.current, ...Object.values(pins.current).map(pin => pin.marker)]) marker.remove(); markers.current = []; pins.current = {}; instance.remove(); map.current = null;
     };
   }, [epoch]);
   useEffect(() => {
@@ -147,12 +147,18 @@ export default forwardRef<MapHandle, Props>(function MapCanvas(props, ref) {
     const instance = map.current; if (!instance || !loaded) return;
     markers.current.forEach(marker => marker.remove()); markers.current = [];
     const bounds: [number, number][] = [];
-    for (const [point, field, letter] of [[props.origin, 'origin', 'A'], [props.destination, 'destination', 'B']] as const) if (point) {
-      const element = document.createElement('button'); element.className = `map-pin ${field === 'destination' ? 'destination' : ''}`;
-      element.textContent = letter; element.title = point.address || point.name; element.setAttribute('aria-label', t(field === 'origin' ? 'originPin' : 'destinationPin') + ': ' + point.name);
-      const marker = new Marker({ element, draggable: true, anchor: 'center', rotationAlignment: 'viewport', pitchAlignment: 'viewport' }).setLngLat([point.lon, point.lat]).addTo(instance);
-      marker.on('dragend', () => { const p = marker.getLngLat(); current.current.onPin(p.lat, p.lng, field); });
-      markers.current.push(marker); bounds.push([point.lon, point.lat]);
+    for (const [point, field, letter] of [[props.origin, 'origin', 'A'], [props.destination, 'destination', 'B']] as const) {
+      let pin = pins.current[field];
+      if (!point) { pin?.marker.remove(); delete pins.current[field]; continue; }
+      // The same pin stays on the map: its address may arrive while the visitor is already dragging it again.
+      if (!pin) {
+        const element = document.createElement('button'); element.className = `map-pin ${field === 'destination' ? 'destination' : ''}`; element.textContent = letter;
+        const marker = new Marker({ element, draggable: true, anchor: 'center', rotationAlignment: 'viewport', pitchAlignment: 'viewport' }).setLngLat([point.lon, point.lat]).addTo(instance), made = pin = pins.current[field] = { marker, lat: point.lat, lon: point.lon };
+        // Back to its place first. If the new one is accepted, it arrives as the new origin or destination.
+        marker.on('dragend', () => { const p = marker.getLngLat(); marker.setLngLat([made.lon, made.lat]); current.current.onPin(p.lat, p.lng, field); });
+      } else if (pin.lat !== point.lat || pin.lon !== point.lon) { pin.marker.setLngLat([point.lon, point.lat]); pin.lat = point.lat; pin.lon = point.lon; }
+      const element = pin.marker.getElement(); element.title = point.address || point.name; element.setAttribute('aria-label', t(field === 'origin' ? 'originPin' : 'destinationPin') + ': ' + point.name);
+      bounds.push([point.lon, point.lat]);
     }
     const look = props.journey ? journeyPresentation(props.journey) : null;
     const paths = props.road ? [{ kind: 'road', color: '#284e40', offset: 0, coordinates: props.road.coordinates }] : (props.journey?.legs || []).map(leg => { const style = look?.styles.get(leg); return { kind: leg.kind, color: style?.color || '#6b715d', offset: style ? (style.number - (look!.rides.length + 1) / 2) * 3 : 0, coordinates: leg.coordinates }; });

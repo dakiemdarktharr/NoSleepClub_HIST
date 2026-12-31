@@ -36,5 +36,8 @@ describe('selected destinations and structured navigation',()=>{
     expect(maneuverText(turn,'en')).toBe(turn.text);
     for(const locale of LOCALES.filter(value=>value!=='en')){expect(maneuverText(turn,locale)).not.toContain('Turn');expect(maneuverText(turn,locale)).toContain('Pasteur');expect(maneuverText({...turn,type:26,exit:3},locale)).toContain('3');}
     expect(maneuverText({...turn,type:15},'zh')).toContain('左转');
+    // Numbers from the Valhalla route reference: merge right and left, elevator, steps, escalator, into and out of a building.
+    const named=Object.fromEntries([37,38,39,40,41,42,43].map(type=>[type,maneuverText({text:'',meters:0,type},'vi')]));
+    expect(named).toEqual({37:'Nhập vào luồng giao thông',38:'Nhập vào luồng giao thông',39:'Đi thang máy',40:'Đi cầu thang bộ',41:'Đi thang cuốn',42:'Đi vào tòa nhà',43:'Đi ra khỏi tòa nhà'});
   });
 });

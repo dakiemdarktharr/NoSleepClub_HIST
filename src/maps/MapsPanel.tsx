@@ -44,7 +44,7 @@ export default function MapsPanel({ tourRequest }: { tourRequest?: TourRouteRequ
   }, []);
   useEffect(() => {
     if (!tourRequest) return;
-    invalidate(); setBusy(false); setMode('walk'); setCollapsed(false);
+    invalidate(); setMode('walk'); setCollapsed(false);
     points.current = { origin: tourRequest.origin, destination: tourRequest.destination };
     setOrigin(tourRequest.origin); setDestination(tourRequest.destination);
     setOriginText(tourRequest.origin?.name || ''); setDestinationText(tourRequest.destination.name);
@@ -70,7 +70,8 @@ export default function MapsPanel({ tourRequest }: { tourRequest?: TourRouteRequ
   function dropPin(x: number, y: number, field: Field) {
     const point = map.current?.unprojectScreen(x, y); if (point) pinAt(point.lat, point.lon, field);
   }
-  function invalidate() { generation.current++; setRoad(null); setJourney(null); setResults([]); setError(''); }
+  // Whatever is still running belongs to the old points, so it no longer holds the controls either.
+  function invalidate() { generation.current++; setBusy(false); setRoad(null); setJourney(null); setResults([]); setError(''); }
   async function search(field: 'origin' | 'destination') {
     const query = (field === 'origin' ? originText : destinationText).trim(); if (query.length < 2) { setError('Nhập tên địa điểm hoặc địa chỉ để tìm.'); return; }
     const coordinate = query.match(/^(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)$/);
@@ -81,8 +82,8 @@ export default function MapsPanel({ tourRequest }: { tourRequest?: TourRouteRequ
     }
     setBusy(true); setError(''); setProgress('Đang tìm địa điểm…'); const current = generation.current;
     try { const result = await rpc<{ places: Place[] }>('maps.search', { query }); if (!mounted.current || current !== generation.current) return; setSearchingFor(field); setResults(result.places); if (!result.places.length) setError('Chưa tìm thấy. Thêm tên đường, quận hoặc nhập tọa độ.'); }
-    catch (error) { if (mounted.current) setError((error as Error).message); }
-    finally { if (mounted.current) setBusy(false); }
+    catch (error) { if (mounted.current && current === generation.current) setError((error as Error).message); }
+    finally { if (mounted.current && current === generation.current) setBusy(false); }
   }
   function choose(place: Place, field = searchingFor) {
     points.current[field] = place;
@@ -90,13 +91,13 @@ export default function MapsPanel({ tourRequest }: { tourRequest?: TourRouteRequ
   }
   function locate() {
     if (!navigator.geolocation) { setError('Thiết bị chưa hỗ trợ vị trí. Hãy nhập điểm đi.'); return; }
-    setBusy(true); setProgress('Đang lấy vị trí…'); setError('');
+    setBusy(true); setProgress('Đang lấy vị trí…'); setError(''); const current = generation.current;
     navigator.geolocation.getCurrentPosition(position => {
-      if (!mounted.current) return;
-      const point = { id: 'current', name: 'Vị trí của tôi', lat: position.coords.latitude, lon: position.coords.longitude };
+      if (!mounted.current || current !== generation.current) return;
+      const point = { id: 'current', name: t('myLocation'), lat: position.coords.latitude, lon: position.coords.longitude };
       if (inside(point)) choose(point, 'origin'); else setError('Vị trí hiện tại ngoài khu vực TP.HCM. Bạn có thể nhập điểm đi.');
       setBusy(false);
-    }, () => { if (mounted.current) { setError('Chưa lấy được vị trí. Cấp quyền hoặc nhập điểm đi.'); setBusy(false); } }, { enableHighAccuracy: true, timeout: 10000, maximumAge: 30000 });
+    }, () => { if (mounted.current && current === generation.current) { setError('Chưa lấy được vị trí. Cấp quyền hoặc nhập điểm đi.'); setBusy(false); } }, { enableHighAccuracy: true, timeout: 10000, maximumAge: 30000 });
   }
   function transitPlan(from: Place, to: Place, options: TransitSearchOptions) {
     if (!worker.current) {
