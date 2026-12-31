@@ -4,6 +4,11 @@ const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright')
 const base = process.env.AUDIT_URL || 'http://127.0.0.1:4173';
 const browser = await chromium.launch({ headless:true, args:['--enable-unsafe-swiftshader'], ...(process.env.CHROMIUM_EXECUTABLE ? {executablePath:process.env.CHROMIUM_EXECUTABLE} : {}) });
 try {
+ // Opening the map first must not load or draw the walk behind it; the walk is drawn as soon as it is opened.
+ const direct = await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true,serviceWorkers:'block'}),map=await direct.newPage(),walkFiles=[];
+ map.on('request',request=>{const path=new URL(request.url()).pathname;if(/^\/assets\/stage-|^\/guide\/.+\.jpg$/.test(path))walkFiles.push(path);});
+ await map.goto(base+'/map',{waitUntil:'domcontentloaded'});await map.locator('#map-destination').waitFor();await map.waitForTimeout(1500);assert.deepEqual(walkFiles,[]);
+ await map.locator('.bottom-nav a[href="/"]').click();await map.locator('.book[data-drawn="live"]').waitFor();assert.ok(walkFiles.some(path=>path.startsWith('/assets/stage-')));await direct.close();
  const context = await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true}),page=await context.newPage(),errors=[];
  page.on('pageerror',error=>errors.push(error.message));
  page.on('requestfailed',request=>console.error('Request failed: '+request.url()));
