@@ -59,20 +59,38 @@ export async function downloadFootage(room: Room, footage: Footage, progress: (v
   }
   return new Blob(parts, { type: footage.mime });
 }
-const STORAGE = 'nosleepclub-hist-room-v1';
+const STORAGE = 'nosleepclub-hist-room-v1', OWN = 'nosleepclub-hist-own-room-v1';
+const storedRoom = (id: string | null) => { const room = id && JSON.parse(localStorage.getItem(STORAGE + ':' + id) || 'null') as Room | null; return room && room.id === id ? room : null; };
 export function rememberRoom(room: Room) {
-  try { localStorage.setItem(STORAGE + ':' + room.id, JSON.stringify(room)); localStorage.setItem(STORAGE, room.id); }
+  try { localStorage.setItem(STORAGE + ':' + room.id, JSON.stringify(room)); localStorage.setItem(STORAGE, room.id); if (room.writeKey) localStorage.setItem(OWN, room.id); }
   catch { /* The current session still works when persistent browser storage is unavailable. */ }
+}
+/** The room this device may write to, also after somebody else's room was opened on it. */
+export function ownRoom(): Room | null {
+  try {
+    const last = storedRoom(localStorage.getItem(OWN)); if (last?.writeKey) return last;
+    for (let i = 0; i < localStorage.length; i++) { const key = localStorage.key(i)!; if (key.startsWith(STORAGE + ':')) { const room = storedRoom(key.slice(STORAGE.length + 1)); if (room?.writeKey) return room; } }
+  } catch { /* Without storage there is nothing to come back to. */ }
+  return null;
+}
+let offered: Room | null = null;
+/** A link whose key differs from the stored one replaces it only after the server accepted that key. */
+export async function confirmOfferedKey(): Promise<Room | null> {
+  const candidate = offered; offered = null; if (!candidate) return null;
+  try { await rpc('workspace.get', {}, candidate); } catch { return null; }
+  let known: Room | null = null; try { known = storedRoom(candidate.id); } catch { /* Used for this visit only. */ }
+  const room = { ...known, ...candidate }; rememberRoom(room); return room;
 }
 export function restoreRoom(): Room | null {
   try {
     const url = new URL(location.href), id = url.searchParams.get('room') || localStorage.getItem(STORAGE);
     if (!id || !/^[a-f0-9-]{36}$/.test(id)) return null;
-    const previous = JSON.parse(localStorage.getItem(STORAGE + ':' + id) || 'null') as Room | null;
+    const previous = storedRoom(id);
     const key = new URLSearchParams(url.hash.slice(1)).get('view');
     if (key && /^[a-f0-9]{64}$/.test(key)) {
-      const room = { id, readKey: key, ...(previous?.id === id ? { writeKey: previous.writeKey } : {}) }; rememberRoom(room);
-      history.replaceState(null, '', '?room=' + id); return room;
+      history.replaceState(null, '', '?room=' + id);
+      if (previous && previous.readKey !== key) offered = { id, readKey: key };
+      const room = previous || { id, readKey: key }; rememberRoom(room); return room;
     }
     return previous;
   } catch { return null; }

@@ -1,6 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import QRCode from 'qrcode';
-import { downloadFootage, loadCatalog, rememberRoom, restoreRoom, rpc, saveFootage, shareLink, Vision } from './client';
+import { confirmOfferedKey, downloadFootage, loadCatalog, ownRoom, rememberRoom, restoreRoom, rpc, saveFootage, shareLink, Vision } from './client';
 import { predictionFreshness, quality, TemporalGate } from './recognition';
 import { currentModel, selectTrainingFrames, sourceIdsFor } from './fewshot';
 import { readModelCache, writeModelCache } from './model-cache';
@@ -88,6 +88,8 @@ export default function App() {
   const stopTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const preparation = useRef<Promise<TrainedClassifier> | null>(null);
   const activeModelRoom = useRef(room?.id || null);
+  // The room in use right now, the one whose places were asked for last, and somebody else's room set aside while teaching in one's own.
+  const roomNow = useRef(room), asked = useRef<Room | null>(null), visited = useRef<Room | null>(null);
   const sourceIsRoom = useRef(useRoom); sourceIsRoom.current = useRoom;
   const activeRole = useRef(mode); activeRole.current = mode;
   const startedAt = useRef(0);
@@ -101,13 +103,17 @@ export default function App() {
   const matchedSite = useRoom ? roomSite(prediction.label, footages) : prediction.label?.startsWith('tour:') ? siteById(prediction.label.slice(5)) : undefined;
 
   const fail = (value: unknown) => { setError(value instanceof Error ? value.message : String(value)); };
-  async function refresh(target = room) {
+  function openRoom(next: Room) {
+    roomNow.current = next; activeModelRoom.current = next.id; preparation.current = null;
+    setRoom(next); setFootages([]); setRoomState('loading'); setLearnedCount(0);
+  }
+  async function refresh(target = roomNow.current) {
     if (!target) return [];
-    setRoomState('loading');
+    asked.current = target; setRoomState('loading');
     try {
       const data = await rpc<{ footages: Footage[] }>('workspace.get', {}, target);
-      setFootages(data.footages); setRoomState('ready'); return data.footages;
-    } catch (error) { setRoomState('failed'); throw error; }
+      if (roomNow.current === target) { setFootages(data.footages); setRoomState('ready'); } return data.footages;
+    } catch (error) { if (roomNow.current === target) setRoomState('failed'); throw error; }
   }
   async function ensureVision() {
     if (!initialization.current) {
@@ -187,15 +193,24 @@ export default function App() {
   useEffect(() => {
     setError(''); setLibraryOpen(false); setShowQR(false); stopCamera();
     if (view === 'maps') setMapsVisited(true);
+    if (view !== 'studio' && visited.current) { openRoom(visited.current); visited.current = null; }
+    const room = roomNow.current;
     if (view === 'studio') {
+      const own = room?.writeKey ? null : ownRoom(); if (own) { visited.current = room; openRoom(own); }
       sourceIsRoom.current = true; setUseRoom(true); setStatus('Quay một video 5 giây để dạy khu vực.');
-      if (room) void refresh(room).catch(fail);
+      const target = own || room; if (target) void refresh(target).catch(error => { if (roomNow.current === target) fail(error); });
     }
     if (view === 'camera') {
       setStatus(sourceIsRoom.current && !room ? 'Mở QR phòng để nạp bộ mẫu.' : '');
-      if (room && sourceIsRoom.current) void refresh(room).then(clips => { if (activeRole.current === 'user' && sourceIsRoom.current) return prewarm(room, clips); }).catch(fail);
+      if (room && sourceIsRoom.current) void refresh(room).then(clips => { if (activeRole.current === 'user' && sourceIsRoom.current) return prewarm(room, clips); }).catch(error => { if (roomNow.current === room) fail(error); });
     }
   }, [view]);
+  useEffect(() => { void confirmOfferedKey().then(next => {
+    if (next && visited.current?.id === next.id) visited.current = next;
+    if (next && roomNow.current?.id === next.id) { openRoom(next); setError(''); reloadRoom(); }
+  }); }, []);
+  // The walk and the map do not load the room, so its places are asked for when the menu that lists them opens.
+  useEffect(() => { if (libraryOpen && sourceIsRoom.current && roomNow.current && asked.current !== roomNow.current) void refresh().catch(() => { /* The menu shows it, with a Retry button. */ }); }, [libraryOpen]);
   const swipe = useCallback((next: 'camera' | 'maps') => { if (next === 'maps') changeView({ view: 'maps', stop: null }); }, [changeView]);
   useViewSwipe(appRoot, view === 'camera' && !locked && !libraryOpen && !showQR && !folding, swipe);
   useEffect(() => { document.documentElement.dataset.view = view; }, [view]);
@@ -235,10 +250,12 @@ export default function App() {
   }, [showQR, link]);
 
   async function ensureDeveloperRoom() {
-    if (room?.writeKey) return room;
-    const target = await rpc<Room>('workspace.create');
-    setRoom(target); setUseRoom(true); activeModelRoom.current = target.id; rememberRoom(target);
-    history.replaceState(null, '', location.pathname + '?room=' + target.id); setFootages([]); setRoomState('ready');
+    const own = roomNow.current?.writeKey ? roomNow.current : null;
+    if (own && !visited.current) return own;
+    const target = own || await rpc<Room>('workspace.create');
+    if (!own) { openRoom(target); setRoomState('ready'); }
+    visited.current = null; setUseRoom(true); rememberRoom(target);
+    history.replaceState(null, '', location.pathname + '?room=' + target.id);
     return target;
   }
   async function openQR() {
@@ -387,7 +404,8 @@ export default function App() {
   }
   function reloadRoom() {
     setError('');
-    void refresh().then(clips => { if (room && activeRole.current === 'user' && sourceIsRoom.current) return prewarm(room, clips); }).catch(fail);
+    const target = roomNow.current;
+    void refresh().then(clips => { if (target && activeRole.current === 'user' && sourceIsRoom.current) return prewarm(target, clips); }).catch(fail);
   }
   async function removeFootage(item: Footage) {
     if (!room) return;
@@ -490,7 +508,7 @@ export default function App() {
       {!room && <form className="join-form" onSubmit={join}><label htmlFor="join-link">{t('roomLink')}</label><div className="input-action"><input id="join-link" type="url" onInvalid={event=>event.currentTarget.setCustomValidity(t('validRoomLink'))} value={joinLink} onChange={event => {event.currentTarget.setCustomValidity('');setJoinLink(event.target.value);}} placeholder={t('pasteLink')} required/><button type="submit" aria-label={t('openRoom')}><Icon name="chevron"/></button></div></form>}
       {room && roomState !== 'ready' && (mode === 'dev' || useRoom) && <div className="empty-library">{roomNotice}</div>}
       {!footages.length && (!room || roomState === 'ready') && (mode === 'dev' || useRoom) && <div className="empty-library"><h3>{t('noPlaces')}</h3><p>{mode === 'dev' ? t('noPlacesDev') : t('noPlacesUser')}</p></div>}
-      {(mode === 'dev' || useRoom) && <div className="footage-list">{footages.map(item => <article className="footage" key={item.id}><img src={item.cover} alt={t('coverAlt', {name: item.label})}/><div className="footage-copy"><h3>{item.label}</h3><p>{seconds(item.duration)} / {t('frames', {n: item.frameCount})}</p><small>{item.status === 'pending' ? t('pendingUpload') : item.kind === 'validation' ? t('validation') : item.background ? t('background') : t('reference')}</small>{mode === 'dev' && <div className="footage-actions">{item.status === 'ready' && <button disabled={busy} onClick={() => void download(item)}>{t('downloadVideo')}</button>}<button disabled={busy} onClick={() => void removeFootage(item)}>{t('delete')}</button></div>}</div></article>)}</div>}
+      {(mode === 'dev' || useRoom) && <div className="footage-list">{footages.map(item => <article className="footage" key={item.id}><img src={item.cover} alt={t('coverAlt', {name: item.label})}/><div className="footage-copy"><h3>{item.label}</h3><p>{seconds(item.duration)} / {t('frames', {n: item.frameCount})}</p><small>{item.status === 'pending' ? t('pendingUpload') : item.kind === 'validation' ? t('validation') : item.background ? t('background') : t('reference')}</small>{mode === 'dev' && <div className="footage-actions">{item.status === 'ready' && <button disabled={busy} onClick={() => void download(item)}>{t('downloadVideo')}</button>}{room?.writeKey && <button disabled={busy} onClick={() => void removeFootage(item)}>{t('delete')}</button>}</div>}</div></article>)}</div>}
       {mode === 'user' && room && useRoom && <button className="wide" disabled={busy} onClick={() => { setBusy(true); startRecognition(true).catch(fail).finally(() => setBusy(false)); }}>{t('refreshReferences')}</button>}
       {mode === 'dev' && <details className="advanced-tools"><summary>{t('trainTest')}</summary><p>{t('trainTestHint')}</p><button className="wide" disabled={busy || !referenceClips.some(item => item.frameCount > 0)} onClick={() => void trainSaved()}>{t('retrain')}</button><button className="wide" disabled={busy || !readyClips.some(item => item.kind === 'validation')} onClick={() => void evaluate()}>{t('evaluate')}</button>{report && <p className="evaluation-report">{m(report)}</p>}<p>{t('lastCapture', {clear: sampleCount, skipped})}</p></details>}
       {(busy || mode === 'dev') && status && <p className="drawer-status" role="status">{m(status)}</p>}

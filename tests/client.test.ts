@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { rememberRoom, rpc } from '../src/client';
+import { confirmOfferedKey, ownRoom, rememberRoom, restoreRoom, rpc } from '../src/client';
 afterEach(()=>{vi.unstubAllGlobals();vi.useRealTimers();});
 describe('RPC failure recovery',()=>{
   it('aborts stalled requests and returns the registered retryable message',async()=>{
@@ -23,5 +23,29 @@ describe('RPC failure recovery',()=>{
   it('does not prevent the current session when private storage refuses writes',()=>{
     vi.stubGlobal('localStorage',{setItem:()=>{throw new DOMException('Blocked','QuotaExceededError');}});
     expect(()=>rememberRoom({id:'00000000-0000-4000-8000-000000000001',readKey:'test-read',writeKey:'test-write'})).not.toThrow();
+  });
+});
+describe('room links and keys',()=>{
+  const A='00000000-0000-4000-8000-00000000000a',B='00000000-0000-4000-8000-00000000000b',good='a'.repeat(64),other='b'.repeat(64),write='c'.repeat(64);
+  const device=()=>{const data=new Map<string,string>();vi.stubGlobal('localStorage',{getItem:(key:string)=>data.get(key)??null,setItem:(key:string,value:string)=>void data.set(key,value),key:(n:number)=>[...data.keys()][n]??null,get length(){return data.size;}});return data;};
+  const open=(address:string)=>{vi.stubGlobal('location',{href:'https://guide.test'+address});vi.stubGlobal('history',{replaceState:vi.fn()});return restoreRoom();};
+  const server=(accepted:string)=>vi.stubGlobal('fetch',vi.fn(async(_url:string,init:RequestInit)=>{const {key}=JSON.parse(init.body as string);return new Response(key===accepted?'{"footages":[]}':'{"error":"no"}',{status:key===accepted?200:403});}));
+  it('keeps the own room findable after somebody else\'s link was opened',()=>{
+    device();rememberRoom({id:A,readKey:good,writeKey:write});
+    expect(open(`/?room=${B}#view=${other}`)).toEqual({id:B,readKey:other});
+    expect(ownRoom()).toEqual({id:A,readKey:good,writeKey:write});expect(open('/')?.id).toBe(B);
+  });
+  it('finds an own room stored before it was remembered separately',()=>{
+    device().set('nosleepclub-hist-room-v1:'+A,JSON.stringify({id:A,readKey:good,writeKey:write}));expect(ownRoom()?.id).toBe(A);
+  });
+  it('does not let a link with a wrong key replace a stored key',async()=>{
+    for(const room of [{id:A,readKey:good,writeKey:write},{id:A,readKey:good}]){
+      device();rememberRoom(room);server(good);
+      expect(open(`/?room=${A}#view=${other}`)).toEqual(room);expect(await confirmOfferedKey()).toBeNull();expect(open('/')).toEqual(room);
+    }
+  });
+  it('takes the key of a good link when the stored key was wrong',async()=>{
+    device();rememberRoom({id:A,readKey:other,writeKey:write});server(good);open(`/?room=${A}#view=${good}`);
+    expect(await confirmOfferedKey()).toEqual({id:A,readKey:good,writeKey:write});expect(open('/')?.readKey).toBe(good);
   });
 });

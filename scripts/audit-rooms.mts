@@ -1,0 +1,74 @@
+// Own rooms, other people's rooms and the camera that uses them, in a real browser. Needs `npm run build` and `npm run preview`.
+// The browser talks to the real server code over an in-memory database; a stand-in for the recognition worker names the model it was given.
+// No real room, database or map service is contacted.
+//   node --import tsx scripts/audit-rooms.mts
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { dispatch } from '../server/rpc.js';
+import { memoryDb } from '../tests/memory-db.js';
+const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright');
+const base = process.env.AUDIT_URL || 'http://127.0.0.1:4173', db = memoryDb(), checks: string[] = [], failures: string[] = [], errors: string[] = [];
+const WORKER = `let clips = 0; self.onmessage = ({ data: { id, action, model, sourceIds } }) => { if (action === 'restore') clips = model.sourceIds.length;
+  const result = action === 'predict' ? { label: 'model of ' + clips, reason: '', similarity: .9, inliers: 40, immediate: true, latencyMs: 5 } : action === 'train' ? { version: 'fewshot-dinov2-v3', featureModel: 'dinov2-small-q8-orb-v1', sourceIds, trainedAt: '2027-01-01T00:00:00Z', classes: [], supports: [] } : true;
+  setTimeout(() => self.postMessage({ id, result }), 20); };`;
+const request = (ip: string) => ({ headers: { 'x-vercel-forwarded-for': ip }, socket: {} }) as any;
+async function makeRoom(...labels: string[]) {
+  const room = await dispatch(db, request('203.0.113.9'), { action: 'workspace.create' }) as any;
+  for (const label of labels) await db.collection('footages').insertOne({ roomId: room.id, footageId: randomUUID(), label, background: false, kind: 'reference', status: 'ready', frameCount: 0, duration: 5, size: 10, chunks: 1, mime: 'video/webm', cover: 'data:image/jpeg;base64,AA==', createdAt: new Date(), reservation: 0 } as any);
+  return room as { id: string; readKey: string; writeKey: string };
+}
+const browser = await chromium.launch({ headless: true, args: ['--enable-unsafe-swiftshader'], ...(process.env.CHROMIUM_EXECUTABLE ? { executablePath: process.env.CHROMIUM_EXECUTABLE } : {}) });
+type Net = { calls: string[]; down: boolean; slow: number };
+async function step(name: string, stored: object | null, run: (page: any, net: Net) => Promise<void>) {
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, reducedMotion: 'reduce', serviceWorkers: 'block' }), net: Net = { calls: [], down: false, slow: 0 };
+  await context.route((url: URL) => url.origin !== new URL(base).origin, (route: any) => route.abort());
+  await context.route(/vision\.worker/, (route: any) => route.fulfill({ contentType: 'text/javascript', body: WORKER }));
+  await context.route('**/api/rpc', async (route: any) => {
+    const body = JSON.parse(route.request().postData()); net.calls.push(body.action); if (net.down) return route.abort('connectionfailed');
+    if (net.slow && body.action === 'workspace.get') await new Promise(resolve => setTimeout(resolve, net.slow));
+    try { await route.fulfill({ json: await dispatch(db, request('203.0.113.8'), body) }); } catch (error: any) { await route.fulfill({ status: error.code || 500, json: { error: error.message } }).catch(() => {}); }
+  });
+  await context.addInitScript('globalThis.__name = value => value'); // tsx names inner functions with a helper the page does not have
+  await context.addInitScript((room: any) => {
+    if (location.protocol === 'about:') return;
+    if (room && !localStorage.length) { localStorage.setItem('nosleepclub-hist-room-v1:' + room.id, JSON.stringify(room)); localStorage.setItem('nosleepclub-hist-room-v1', room.id); }
+    Object.defineProperty(navigator.mediaDevices, 'getUserMedia', { value: async () => {
+      const canvas = document.createElement('canvas'), context = canvas.getContext('2d')!; canvas.width = 640; canvas.height = 480; const stream = canvas.captureStream(12);
+      const draw = () => { if (stream.getVideoTracks()[0].readyState === 'ended') return; context.fillStyle = `hsl(${Math.random() * 360} 80% 50%)`; context.fillRect(0, 0, 640, 480); requestAnimationFrame(draw); }; draw(); return stream;
+    } });
+  }, stored);
+  const page = await context.newPage(); page.setDefaultTimeout(8000); page.on('pageerror', (error: Error) => errors.push(error.message));
+  try { await run(page, net); checks.push(name); } catch (error) { process.exitCode = 1; failures.push(name + ': ' + (error as Error).message.split('\n').slice(0, 3).join(' ')); }
+  finally { await context.close(); }
+}
+const menu = async (page: any) => { await page.locator('.menu-button').click(); return page.getByRole('dialog'); };
+const close = (page: any) => page.locator('.modal-heading button').click();
+const places = (page: any, ...names: string[]) => page.waitForFunction((names: string[]) => JSON.stringify([...document.querySelectorAll('[role=dialog] .footage h3')].map(item => item.textContent)) === JSON.stringify(names), names);
+const result = (page: any, text: string) => page.locator('.recognition-result strong', { hasText: text }).waitFor();
+const link = (room: { id: string; readKey: string }) => `${base}/?room=${room.id}#view=${room.readKey}`;
+const own = await makeRoom('My clip'), friend = await makeRoom('Friend clip');
+const steps = [
+  () => step('after opening a friend\'s room, teaching and its QR code go back to the own room, the camera keeps the friend\'s', own, async (page, net) => {
+    await page.goto(link(friend)); await page.locator('.camera-start-page p', { hasText: '1' }).waitFor(); await menu(page); await places(page, 'Friend clip');
+    await page.locator('.menu-links button').nth(1).click(); await page.waitForFunction(() => location.pathname === '/teach'); await menu(page); await places(page, 'My clip');
+    await close(page); await page.locator('.bottom-nav a').nth(1).click(); await page.waitForFunction(() => location.pathname === '/camera'); await menu(page); await places(page, 'Friend clip');
+    await page.goto(base + '/teach'); await menu(page); await places(page, 'My clip'); await page.locator('[role=dialog] button.wide').first().click();
+    const shared = await page.locator('[role=dialog] input[readonly]').inputValue(); assert.ok(shared.includes(own.id) && shared.endsWith(own.readKey)); assert.ok(!net.calls.includes('workspace.create'));
+  }),
+  () => step('a visitor who can only read a room is not offered Delete, its owner is', null, async page => {
+    await page.goto(link(friend)); await page.goto(base + '/teach'); await menu(page); await places(page, 'Friend clip'); assert.equal(await page.locator('.footage-actions button', { hasText: 'Delete' }).count(), 0);
+    await page.evaluate((room: any) => { localStorage.clear(); localStorage.setItem('nosleepclub-hist-room-v1:' + room.id, JSON.stringify(room)); localStorage.setItem('nosleepclub-hist-room-v1', room.id); }, own);
+    await page.goto(base + '/teach'); await menu(page); await places(page, 'My clip'); assert.equal(await page.locator('.footage-actions button', { hasText: 'Delete' }).count(), 1);
+  }),
+  () => step('a link with a wrong key leaves the stored key alone, a good link repairs a wrong one', own, async page => {
+    await page.goto(link({ id: own.id, readKey: 'f'.repeat(64) })); await page.locator('.camera-start-page p', { hasText: '1' }).waitFor(); await page.waitForTimeout(500);
+    const key = () => page.evaluate((id: string) => JSON.parse(localStorage.getItem('nosleepclub-hist-room-v1:' + id)!).readKey, own.id); assert.equal(await key(), own.readKey);
+    await page.evaluate((room: any) => localStorage.setItem('nosleepclub-hist-room-v1:' + room.id, JSON.stringify({ id: room.id, readKey: 'f'.repeat(64) })), own);
+    await page.goto('about:blank'); await page.goto(link(own)); await page.locator('.camera-start-page p', { hasText: '1' }).waitFor(); assert.equal(await key(), own.readKey); assert.equal(await page.locator('.error-toast').count(), 0);
+  }),
+  () => step('the menu on the walk lists the room\'s places', own, async (page, net) => {
+    await page.goto(base + '/'); await page.locator('.cover-foot').waitFor(); assert.deepEqual(net.calls, []); await menu(page); await places(page, 'My clip');
+  }),
+];
+try { for (const run of steps) await run(); assert.deepEqual(errors, []); }
+finally { await browser.close(); console.log(JSON.stringify({ checks, failures, errors }, null, 2)); }
