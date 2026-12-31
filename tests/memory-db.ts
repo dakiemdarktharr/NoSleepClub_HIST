@@ -67,7 +67,8 @@ function collection(name: string, rows: Doc[]) {
     countDocuments: async (filter: Doc) => { await tick(); return rows.filter(row => matches(row, filter)).length; },
     insertOne: async (doc: Doc) => { await tick(); insert(doc); return {}; },
     updateOne: async (filter: Doc, update: Doc, options: Doc = {}) => { await tick(); return { matchedCount: change(filter, update, options).matchedCount }; },
-    findOneAndUpdate: async (filter: Doc, update: Doc, options: Doc = {}) => { await tick(); const { row } = change(filter, update, options); return row ? read(row) : null; },
+    // Like the driver, answers with the document as it was before the update unless asked for the new one.
+    findOneAndUpdate: async (filter: Doc, update: Doc, options: Doc = {}) => { await tick(); const old = find(filter), before = old ? read(old) : null; const { row } = change(filter, update, options); return options.returnDocument === 'after' ? read(row) : before; },
     findOneAndDelete: async (filter: Doc) => { await tick(); const row = find(filter); if (!row) return null; rows.splice(rows.indexOf(row), 1); return read(row); },
     deleteOne: async (filter: Doc) => { await tick(); return remove(filter, false); },
     deleteMany: async (filter: Doc) => { await tick(); return remove(filter, true); },

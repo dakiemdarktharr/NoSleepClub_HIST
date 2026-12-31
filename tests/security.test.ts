@@ -240,6 +240,20 @@ describe('per-client limits', () => {
 });
 
 describe('shared map service', () => {
+  it('serves waiting clients in the order they asked', async () => {
+    const order: string[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => { order.push(new URL(url).searchParams.get('q')!); return new Response(JSON.stringify({ features: [] })); }));
+    const ask = async (delay: number, ip: string, query: string) => { await new Promise(resolve => setTimeout(resolve, delay)); await call(ip, 'maps.search', { query }); };
+    await Promise.all([ask(0, '203.0.113.1', 'first'), ask(100, '203.0.113.2', 'second'), ask(280, '203.0.113.3', 'third')]);
+    expect(order).toEqual(['first', 'second', 'third']);
+  }, 15000);
+  it('refuses at once when the queue is longer than a client should wait', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ features: [] }))));
+    const answers = await Promise.allSettled(Array.from({ length: 8 }, (_, client) => call(`203.0.113.${client}`, 'maps.search', { query: 'crowd ' + client })));
+    const refused = answers.filter(answer => answer.status === 'rejected');
+    expect(refused.length).toBeGreaterThan(0); expect(refused.length).toBeLessThan(5);
+    for (const answer of refused) expect(answer.reason).toMatchObject({ code: 429 });
+  }, 15000);
   it('lets another client through while one floods, within one upstream request per second', async () => {
     const started: number[] = [];
     vi.stubGlobal('fetch', vi.fn(async () => { started.push(Date.now()); return new Response(JSON.stringify({ features: [] })); }));
