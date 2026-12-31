@@ -253,7 +253,11 @@ export default function App() {
       if (!navigator.mediaDevices?.getUserMedia) throw new Error('Camera cần HTTPS và trình duyệt hỗ trợ. Hãy mở link Vercel bằng Safari hoặc Chrome.');
       const next = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: facing.current }, width: { ideal: 960 }, height: { ideal: 540 } } });
       if (current !== cameraGeneration.current) { next.getTracks().forEach(track => track.stop()); return; }
-      stream.current = next; video.current!.srcObject = next; await video.current!.play();
+      stream.current = next; video.current!.srcObject = next;
+      // Unplugged, taken by another app, or permission withdrawn: a frozen picture must not look like a live one.
+      next.getVideoTracks()[0]?.addEventListener('ended', () => { if (stream.current === next) { stopCamera(); fail(new Error('Camera đã dừng. Bật lại camera để tiếp tục.')); } });
+      await video.current!.play();
+      if (current !== cameraGeneration.current) return;
       setCamera(true); setQualityLabel('Camera trực tiếp');
       setStatus(mode === 'dev' ? 'Quay 5 giây, rồi đặt tên khu vực.' : 'Đang chuẩn bị nhận diện…');
       if (mode === 'dev') { void ensureVision().catch(fail); return; }
@@ -263,21 +267,28 @@ export default function App() {
         if (current === cameraGeneration.current) await startRecognition();
       }).catch(error => { if (current === cameraGeneration.current) { stopCamera(); fail(error); } });
     } catch (error) {
+      if (current !== cameraGeneration.current) return; // The visitor has already left the camera.
       stopCamera();
       const named = error as Error;
-      fail(named.name === 'NotAllowedError' ? new Error('Chưa được cấp quyền camera. Mở quyền Camera của trang rồi thử lại.') : named.name === 'NotReadableError' ? new Error('Camera đang được app khác sử dụng. Đóng app đó rồi thử lại.') : error);
+      fail(named.name === 'NotAllowedError' ? new Error('Chưa được cấp quyền camera. Mở quyền Camera của trang rồi thử lại.') : named.name === 'NotReadableError' ? new Error('Camera đang được app khác sử dụng. Đóng app đó rồi thử lại.') : named.name === 'NotFoundError' ? new Error('Không tìm thấy camera trên thiết bị này.') : error);
     } finally { setBusy(false); }
   }
   async function loop() {
-    const current = ++generation.current;
+    const current = ++generation.current; let misses = 0, lastGood = performance.now();
     while (current === generation.current && stream.current && recognizing.current) {
       try {
           const next = await vision.current!.request<Prediction>('predict', { image: snapshot() });
           if (current !== generation.current || !recognizing.current) break;
-                    lastPredictionAt.current = performance.now();
+          misses = 0; lastGood = lastPredictionAt.current = performance.now();
           freshnessMs.current = predictionFreshness(next.latencyMs || 0);
           setPrediction(temporal.current.push(next));
-      } catch (error) { fail(error); setPrediction(emptyPrediction); break; }
+      } catch (error) {
+          if (current !== generation.current || !recognizing.current) break;
+          // One unreadable image is skipped. If it keeps failing, the next start gets a new worker.
+          if (++misses >= 3 || performance.now() - lastGood > 10000) {
+            stopCamera(); vision.current?.close(); vision.current = null; initialization.current = null; setModelReady(false); fail(error); break;
+          }
+      }
       await new Promise(resolve => setTimeout(resolve, 60));
     }
   }
