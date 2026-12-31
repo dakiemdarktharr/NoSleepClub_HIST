@@ -12,9 +12,13 @@ const WORKER = `let clips = 0; self.onmessage = ({ data: { id, action, model, so
   const result = action === 'predict' ? { label: 'model of ' + clips, reason: '', similarity: .9, inliers: 40, immediate: true, latencyMs: 5 } : action === 'train' ? { version: 'fewshot-dinov2-v3', featureModel: 'dinov2-small-q8-orb-v1', sourceIds, trainedAt: '2027-01-01T00:00:00Z', classes: [], supports: [] } : true;
   setTimeout(() => self.postMessage({ id, result }), 20); };`;
 const request = (ip: string) => ({ headers: { 'x-vercel-forwarded-for': ip }, socket: {} }) as any;
+async function addClip(roomId: string, label: string) {
+  const footageId = randomUUID(); await db.collection('frames').insertOne({ footageId, n: 0, feature: {} } as any);
+  await db.collection('footages').insertOne({ roomId, footageId, label, background: false, kind: 'reference', status: 'ready', frameCount: 1, duration: 5, size: 10, chunks: 1, mime: 'video/webm', cover: 'data:image/jpeg;base64,AA==', createdAt: new Date(), reservation: 0 } as any);
+}
 async function makeRoom(...labels: string[]) {
   const room = await dispatch(db, request('203.0.113.9'), { action: 'workspace.create' }) as any;
-  for (const label of labels) await db.collection('footages').insertOne({ roomId: room.id, footageId: randomUUID(), label, background: false, kind: 'reference', status: 'ready', frameCount: 0, duration: 5, size: 10, chunks: 1, mime: 'video/webm', cover: 'data:image/jpeg;base64,AA==', createdAt: new Date(), reservation: 0 } as any);
+  for (const label of labels) await addClip(room.id, label);
   return room as { id: string; readKey: string; writeKey: string };
 }
 const browser = await chromium.launch({ headless: true, args: ['--enable-unsafe-swiftshader'], ...(process.env.CHROMIUM_EXECUTABLE ? { executablePath: process.env.CHROMIUM_EXECUTABLE } : {}) });
@@ -46,7 +50,7 @@ const close = (page: any) => page.locator('.modal-heading button').click();
 const places = (page: any, ...names: string[]) => page.waitForFunction((names: string[]) => JSON.stringify([...document.querySelectorAll('[role=dialog] .footage h3')].map(item => item.textContent)) === JSON.stringify(names), names);
 const result = (page: any, text: string) => page.locator('.recognition-result strong', { hasText: text }).waitFor();
 const link = (room: { id: string; readKey: string }) => `${base}/?room=${room.id}#view=${room.readKey}`;
-const own = await makeRoom('My clip'), friend = await makeRoom('Friend clip');
+const own = await makeRoom('My clip'), friend = await makeRoom('Friend clip'), two = await makeRoom('One', 'Two'), pair = await makeRoom('One', 'Two');
 const steps = [
   () => step('after opening a friend\'s room, teaching and its QR code go back to the own room, the camera keeps the friend\'s', own, async (page, net) => {
     await page.goto(link(friend)); await page.locator('.camera-start-page p', { hasText: '1' }).waitFor(); await menu(page); await places(page, 'Friend clip');
@@ -69,6 +73,25 @@ const steps = [
   () => step('the menu on the walk lists the room\'s places', own, async (page, net) => {
     await page.goto(base + '/'); await page.locator('.cover-foot').waitFor(); assert.deepEqual(net.calls, []); await menu(page); await places(page, 'My clip');
   }),
+  () => step('a refresh that fails leaves the running recognition alone, the next one loads the new places', two, async (page, net) => {
+    await page.goto(base + '/camera'); await page.locator('.camera-start').click(); await result(page, 'model of 2');
+    net.down = true; await menu(page); await page.locator('[role=dialog] button.wide').last().click(); await page.locator('[role=dialog] .warning[role=alert]').waitFor(); await close(page);
+    await page.waitForTimeout(500); await result(page, 'model of 2'); await page.waitForTimeout(3000); assert.equal(await page.locator('.recognition-result .spinner').count(), 0);
+    net.down = false; await addClip(two.id, 'Three'); await menu(page); await page.locator('[role=dialog] button.wide').last().click(); await close(page); await result(page, 'model of 3');
+  }),
+  () => step('a deleted clip is no longer recognized, also when the camera starts before the room has answered', pair, async (page, net) => {
+    await page.goto(base + '/camera'); await page.locator('.camera-start').click(); await result(page, 'model of 2');
+    await page.goto(base + '/camera'); await page.locator('.camera-start-page p', { hasText: '2' }).waitFor(); await page.waitForTimeout(500);
+    await menu(page); await page.locator('.menu-links button').nth(1).click(); await page.waitForFunction(() => location.pathname === '/teach'); await menu(page);
+    await page.locator('.footage-actions button', { hasText: 'Delete' }).first().click(); await page.waitForFunction(() => document.querySelectorAll('[role=dialog] .footage').length === 1); await close(page);
+    net.slow = 1500; await page.locator('.bottom-nav a').nth(1).click(); await page.locator('.camera-start').click(); await page.locator('.recognition-result strong', { hasText: 'model of' }).waitFor();
+    assert.equal(await page.locator('.recognition-result strong').innerText(), 'model of 1');
+  }),
+  () => step('a room camera that was ready still starts while the database is away', own, async (page, net) => {
+    await page.goto(base + '/camera'); await page.locator('.camera-start-page p', { hasText: '1' }).waitFor(); await page.waitForTimeout(500); await page.locator('.bottom-nav a').first().click(); await page.waitForFunction(() => location.pathname === '/');
+    net.down = true; await page.locator('.bottom-nav a').nth(1).click(); await page.waitForFunction(() => location.pathname === '/camera'); await page.locator('.camera-start').click(); await result(page, 'model of 1');
+  }),
 ];
-try { for (const run of steps) await run(); assert.deepEqual(errors, []); }
+// Three at a time: they all draw on the processor.
+try { await Promise.all([0, 1, 2].map(async () => { for (let run = steps.shift(); run; run = steps.shift()) await run(); })); assert.deepEqual(errors, []); }
 finally { await browser.close(); console.log(JSON.stringify({ checks, failures, errors }, null, 2)); }

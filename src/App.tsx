@@ -86,7 +86,7 @@ export default function App() {
   const captures = useRef<CapturedFrame[]>([]);
   const captureTimer = useRef<ReturnType<typeof setInterval> | null>(null);
   const stopTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const preparation = useRef<Promise<TrainedClassifier> | null>(null);
+  const preparation = useRef<Promise<TrainedClassifier | null> | null>(null);
   const activeModelRoom = useRef(room?.id || null);
   // The room in use right now, the one whose places were asked for last, and somebody else's room set aside while teaching in one's own.
   const roomNow = useRef(room), asked = useRef<Room | null>(null), visited = useRef<Room | null>(null);
@@ -151,6 +151,21 @@ export default function App() {
     preparation.current = pending;
     return pending;
   }
+  // The camera waits for the room's present places, so a deleted clip is not recognized. Without a connection the last ready model stays in use.
+  function loadRoomModel(target: Room) {
+    const ready = preparation.current;
+    const pending: Promise<TrainedClassifier | null> = refresh(target).then(clips => {
+      if (preparation.current !== pending) return null; // Loaded again, or another set was chosen meanwhile.
+      if (activeRole.current === 'user' && sourceIsRoom.current) return prewarm(target, clips);
+      preparation.current = null; return null;
+    }, async error => {
+      const last = await ready?.catch(() => null);
+      if (!last) { if (preparation.current === pending) preparation.current = null; throw error; }
+      if (roomNow.current === target) fail(error); return last;
+    });
+    preparation.current = pending;
+    return pending;
+  }
   function snapshot() {
     const element = video.current;
     if (!element?.videoWidth) throw new Error('Chờ camera hiện hình rồi thử lại.');
@@ -202,7 +217,7 @@ export default function App() {
     }
     if (view === 'camera') {
       setStatus(sourceIsRoom.current && !room ? 'Mở QR phòng để nạp bộ mẫu.' : '');
-      if (room && sourceIsRoom.current) void refresh(room).then(clips => { if (activeRole.current === 'user' && sourceIsRoom.current) return prewarm(room, clips); }).catch(error => { if (roomNow.current === room) fail(error); });
+      if (room && sourceIsRoom.current) void loadRoomModel(room).catch(error => { if (roomNow.current === room) fail(error); });
     }
   }, [view]);
   useEffect(() => { void confirmOfferedKey().then(next => {
@@ -311,19 +326,20 @@ export default function App() {
   }
   async function startRecognition(update = false) {
     const currentCamera = cameraGeneration.current;
-    setPrediction(emptyPrediction); recognizing.current = false; generation.current++;
-    let model: TrainedClassifier;
+    const pause = () => { setPrediction(emptyPrediction); recognizing.current = false; generation.current++; };
+    if (!update) pause(); // An update keeps recognizing with the old model until the new one is there.
+    let model: TrainedClassifier | null;
     if (useRoom && room) {
-      const pending = !update && preparation.current ? preparation.current : prewarm(room, await refresh());
-      model = await pending;
+      model = await (update ? prewarm(room, await refresh()) : preparation.current || loadRoomModel(room));
     } else {
       activeModelRoom.current = null;
       await ensureVision(); model = await publicReferenceModel();
       if (!stream.current || cameraGeneration.current !== currentCamera) return;
       setLearnedCount(model.classes.length);
     }
-    if (!stream.current || cameraGeneration.current !== currentCamera) return;
-    await vision.current!.request('restore', { model });
+    if (!model || !stream.current || cameraGeneration.current !== currentCamera) return;
+    pause();
+    try { await vision.current!.request('restore', { model }); } catch (error) { stopCamera(); throw error; }
     if (!stream.current || cameraGeneration.current !== currentCamera) return;
     temporal.current = new TemporalGate(); recognizing.current = true;
     setStatus(!useRoom ? '' : model.classes.length ? 'Đã nạp bộ phân loại đã học. Hướng camera vào khu vực đã quay.' : 'Phòng chưa có mẫu. Vào Dạy một nơi để quay video trước.');
@@ -404,13 +420,13 @@ export default function App() {
   }
   function reloadRoom() {
     setError('');
-    const target = roomNow.current;
-    void refresh().then(clips => { if (target && activeRole.current === 'user' && sourceIsRoom.current) return prewarm(target, clips); }).catch(fail);
+    const target = roomNow.current; if (!target) return;
+    void (activeRole.current === 'user' && sourceIsRoom.current ? loadRoomModel(target) : refresh(target)).catch(fail);
   }
   async function removeFootage(item: Footage) {
     if (!room) return;
     setBusy(true); setError('');
-    try { await rpc('footage.delete', { footageId: item.id }, room, true); setFootages(list => list.filter(other => other.id !== item.id)); setStatus('Đã xóa footage và các mẫu liên quan.'); await refresh(); }
+    try { await rpc('footage.delete', { footageId: item.id }, room, true); preparation.current = null; setFootages(list => list.filter(other => other.id !== item.id)); setStatus('Đã xóa footage và các mẫu liên quan.'); await refresh(); }
     catch (error) { fail(error); } finally { setBusy(false); }
   }
   async function download(item: Footage) {
