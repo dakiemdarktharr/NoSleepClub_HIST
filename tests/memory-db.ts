@@ -27,6 +27,11 @@ function read(item: any): any {
   if (item && typeof item === 'object') return Object.fromEntries(Object.entries(item).map(([key, entry]) => [key, read(entry)]));
   return item;
 }
+// { a: 1 } keeps only a, { a: 0 } leaves out a.
+function pick(doc: Doc, fields: Doc) {
+  const wanted = Object.values(fields).some(Boolean);
+  return Object.keys(fields).length ? Object.fromEntries(Object.entries(doc).filter(([key]) => wanted ? fields[key] : !(key in fields))) : doc;
+}
 function apply(doc: Doc, update: Doc) {
   for (const [key, amount] of Object.entries<number>(update.$inc || {})) doc[key] = (doc[key] || 0) + amount;
   Object.assign(doc, update.$set || {});
@@ -55,20 +60,20 @@ function collection(name: string, rows: Doc[]) {
     return { deletedCount };
   };
   const cursor = (items: Doc[]) => ({
-    project: () => cursor(items),
+    project: (fields: Doc) => cursor(items.map(item => pick(item, fields))),
     sort: (order: Doc) => { const [[key, direction]] = Object.entries(order); return cursor([...items].sort((a, b) => (value(a[key]) - value(b[key])) * (direction as number))); },
     limit: (count: number) => cursor(items.slice(0, count)),
     toArray: async () => { await tick(); return items.map(read); },
   });
   return {
-    findOne: async (filter: Doc) => { await tick(); const row = find(filter); return row ? read(row) : null; },
+    findOne: async (filter: Doc, options: Doc = {}) => { await tick(); const row = find(filter); return row ? read(pick(row, options.projection || {})) : null; },
     find: (filter: Doc) => cursor(rows.filter(row => matches(row, filter))),
     distinct: async (key: string, filter: Doc) => { await tick(); return [...new Set(rows.filter(row => matches(row, filter)).map(row => row[key]))]; },
     countDocuments: async (filter: Doc) => { await tick(); return rows.filter(row => matches(row, filter)).length; },
     insertOne: async (doc: Doc) => { await tick(); insert(doc); return {}; },
     updateOne: async (filter: Doc, update: Doc, options: Doc = {}) => { await tick(); return { matchedCount: change(filter, update, options).matchedCount }; },
     // Like the driver, answers with the document as it was before the update unless asked for the new one.
-    findOneAndUpdate: async (filter: Doc, update: Doc, options: Doc = {}) => { await tick(); const old = find(filter), before = old ? read(old) : null; const { row } = change(filter, update, options); return options.returnDocument === 'after' ? read(row) : before; },
+    findOneAndUpdate: async (filter: Doc, update: Doc, options: Doc = {}) => { await tick(); const old = find(filter), before = old ? read(old) : null; const { row } = change(filter, update, options); const answer = options.returnDocument === 'after' ? read(row) : before; return answer && pick(answer, options.projection || {}); },
     findOneAndDelete: async (filter: Doc) => { await tick(); const row = find(filter); if (!row) return null; rows.splice(rows.indexOf(row), 1); return read(row); },
     deleteOne: async (filter: Doc) => { await tick(); return remove(filter, false); },
     deleteMany: async (filter: Doc) => { await tick(); return remove(filter, true); },

@@ -34,14 +34,15 @@ async function readBody(req: Request) {
   let parsed: unknown;
   try { parsed = req.body; } catch { throw new HttpError(400, 'Dữ liệu không hợp lệ.'); } // Vercel parses lazily and throws here
   if (parsed !== undefined) return typeof parsed === 'string' ? JSON.parse(parsed) : parsed;
-  let body = '';
-  for await (const chunk of req) { body += chunk; if (Buffer.byteLength(body) > 700000) throw new HttpError(413, 'Dữ liệu gửi lên quá lớn.'); }
-  return JSON.parse(body || '{}');
+  // Joined as bytes: a letter can be split between two chunks.
+  const chunks: Buffer[] = []; let size = 0;
+  for await (const chunk of req) { chunks.push(chunk); if ((size += chunk.length) > 700000) throw new HttpError(413, 'Dữ liệu gửi lên quá lớn.'); }
+  return JSON.parse(Buffer.concat(chunks).toString() || '{}');
 }
 async function authorize(db: Db, payload: Record<string, unknown>, write = false) {
   const roomId = idSchema.parse(payload.roomId);
   const key = keySchema.parse(payload.key);
-  const workspace = await db.collection('workspaces').findOne({ roomId });
+  const workspace = await db.collection('workspaces').findOne({ roomId }, { projection: { modelArtifact: 0 } }); // up to several hundred kB, and only model.get needs it
   if (!workspace || !(equalKey(key, workspace.writeHash) || (!write && equalKey(key, workspace.readHash)))) throw new HttpError(403, 'Mã phòng không hợp lệ hoặc không có quyền thao tác.');
   return workspace;
 }
@@ -52,7 +53,7 @@ function publicFootage(item: Document) {
 }
 async function footageFor(db: Db, roomId: string, value: unknown) {
   const footageId = idSchema.parse(value);
-  const footage = await db.collection('footages').findOne({ roomId, footageId });
+  const footage = await db.collection('footages').findOne({ roomId, footageId }, { projection: { cover: 0 } });
   if (!footage) throw new HttpError(404, NO_FOOTAGE);
   return footage;
 }
@@ -87,7 +88,7 @@ async function recount(db: Db, collection: string, counter: Filter<Document>, fo
   return fixed.matchedCount > 0;
 }
 async function reserve(db: Db, collection: string, counter: Filter<Document>, footages: Filter<Document>, cap: number, bytes: number) {
-  const take = () => db.collection(collection).findOneAndUpdate({ ...counter, reserved: { $lte: cap - bytes } }, move(bytes), { returnDocument: 'after' });
+  const take = () => db.collection(collection).findOneAndUpdate({ ...counter, reserved: { $lte: cap - bytes } }, move(bytes), { projection: { _id: 1 } });
   return await take() || (await recount(db, collection, counter, footages) ? await take() : null);
 }
 // Refreshes the idle clock, and refuses uploads that are finished, reclaimed or too old.
@@ -121,7 +122,7 @@ export async function dispatch(db: Db, req: Request, input: unknown): Promise<un
   if ((await spend(db, upload ? 'write' : 'read', address, MINUTE)).count > (upload ? WRITES_PER_MINUTE : READS_PER_MINUTE)) throw new HttpError(429, BUSY);
   const workspace = await authorize(db, payload, write);
   const roomId = workspace.roomId as string;
-  if (action === 'model.get') return { model: workspace.modelArtifact || null };
+  if (action === 'model.get') return { model: (await db.collection('workspaces').findOne({ roomId }, { projection: { modelArtifact: 1 } }))?.modelArtifact || null };
   if (action === 'model.save') {
     const model = classifierSchema.parse(payload.model);
     const references = await db.collection('footages').find({ roomId, status: 'ready', kind: 'reference', frameCount: { $gt: 0 } }).project({ footageId: 1, label: 1, background: 1 }).toArray();
