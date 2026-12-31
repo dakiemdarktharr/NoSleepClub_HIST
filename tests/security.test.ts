@@ -176,6 +176,17 @@ describe('saved data', () => {
     expect(requests).toBeGreaterThan(200);
     await consistent();
   }, 60000);
+  it('does not load the trained model or the cover for every part of an upload', async () => {
+    const user = await room('198.51.100.7'), model = { trained: 'x'.repeat(500_000) }, cover = 'data:image/jpeg;base64,' + 'A'.repeat(50_000);
+    await db.collection('workspaces').updateOne({ roomId: user.roomId }, { $set: { modelArtifact: model } });
+    const { id } = await call<{ id: string }>(user.ip, 'footage.create', { ...as(user), data: { ...meta(3 * MiB), cover } });
+    let bytes = 0; const plain = db, count = (answer: any) => { bytes += JSON.stringify(answer ?? null).length; return answer; };
+    db = { collection: (name: string) => { const rows: any = plain.collection(name); return new Proxy(rows, { get: (_, key) => ['findOne', 'findOneAndUpdate'].includes(key as string) ? async (...values: unknown[]) => count(await rows[key](...values)) : rows[key].bind(rows) }); } } as unknown as Db;
+    await upload(user, id, 3 * MiB);
+    expect(bytes).toBeLessThan(20_000); // 13 requests; it was 7 MB when each one loaded both
+    expect((await call(user.ip, 'model.get', as(user))).model).toEqual(model);
+    expect((await call(user.ip, 'workspace.get', as(user))).footages[0].cover).toBe(cover);
+  });
   it('does not store a model for a room with no clips', async () => {
     const user = await room('198.51.100.7');
     const model = { version: CLASSIFIER_VERSION, featureModel: MODEL, sourceIds: [], trainedAt: new Date().toISOString(), classes: [], supports: [] };

@@ -1,8 +1,9 @@
 // The database is unavailable, then comes back. Everything here is synthetic and stays in memory.
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { Readable } from 'node:stream';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { saveFootage } from '../src/client';
-import { CHUNK_SIZE, type Room } from '../src/shared';
+import { CHUNK_SIZE, MODEL, type Room } from '../src/shared';
 import { memoryDb } from './memory-db';
 
 const SECRET = 'mongodb+srv://someone:hunter2@cluster.example.net';
@@ -63,6 +64,22 @@ describe('connection', () => {
     expect([server.opened, server.closed]).toEqual([4, 4]);
     server.indexes = true; expect((await send(rpc, { action: 'workspace.create' })).status).toBe(200);
     expect([server.opened, server.closed]).toEqual([5, 4]);
+  });
+});
+describe('a request read from the network', () => {
+  const post = async (parts: Uint8Array[]) => {
+    let text = ''; const res = { statusCode: 0, setHeader() {}, end(value: string) { text = value; } };
+    await rpc(Object.assign(Readable.from(parts), { method: 'POST', headers: { 'content-type': 'application/json' }, socket: {} }) as any, res as any);
+    return { status: res.statusCode, body: JSON.parse(text) };
+  };
+  it('keeps Vietnamese letters that arrive in two pieces', async () => {
+    const room = (await send(rpc, { action: 'workspace.create' })).body, label = 'Chợ Bến Thành';
+    const body = Buffer.from(JSON.stringify({ action: 'footage.create', roomId: room.id, key: room.writeKey, data: { label, background: false, kind: 'reference', duration: 5, size: 1, chunks: 1, mime: 'video/webm', cover: 'data:image/jpeg;base64,AAAA', model: MODEL, frameCount: 0 } }));
+    expect((await post([...body].map(byte => Buffer.from([byte])))).status).toBe(200);
+    expect((await send(rpc, { action: 'workspace.get', roomId: room.id, key: room.writeKey })).body.footages[0].label).toBe(label);
+  });
+  it('stops reading a body that is too large', async () => {
+    expect((await post(Array.from({ length: 20 }, () => Buffer.alloc(50_000, 32)))).status).toBe(413);
   });
 });
 describe('a clip saved while the connection breaks', () => {
