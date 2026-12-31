@@ -5,12 +5,13 @@ import assert from 'node:assert/strict';
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const base = process.env.AUDIT_URL || 'http://127.0.0.1:5173', checks = [], failures = [];
 const browser = await chromium.launch({ headless: true, args: ['--enable-unsafe-swiftshader'], ...(process.env.CHROMIUM_EXECUTABLE ? { executablePath: process.env.CHROMIUM_EXECUTABLE } : {}) });
-const step = async (name, run, { lostModels = 0, ...options } = {}) => {
+const step = async (name, run, { lostModels = 0, lostPlanner = 0, ...options } = {}) => {
   const context = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, serviceWorkers: 'block', ...options }), page = await context.newPage(); page.setDefaultTimeout(20000);
   const errors = [], held = []; page.on('pageerror', error => errors.push(error.message));
   // A plain sheet of paper instead of the streets, and nothing else from the internet.
   await context.route(url => new URL(url).origin !== new URL(base).origin, route => route.request().url().includes('styles/positron') ? route.fulfill({ json: { version: 8, sources: {}, layers: [{ id: 'paper', type: 'background', paint: { 'background-color': '#e8e5d9' } }] } }) : route.abort());
   if (lostModels) await context.route('**/models/sites/*.glb', route => lostModels-- > 0 ? route.abort() : route.continue());
+  if (lostPlanner) await context.route(url => /transit\.worker/.test(url.pathname), route => lostPlanner-- > 0 ? route.abort() : route.continue());
   const calls = []; let slow = null; const net = { asked: action => calls.filter(call => call === action).length, hold: action => { slow = action; }, release: async () => { slow = null; await Promise.all(held.splice(0).map(answer => answer())); } };
   await context.route('**/api/rpc', async route => {
     const data = route.request().postDataJSON(); calls.push(data.action); const json = { 'maps.route': { route: { coordinates: [[data.origin?.lat, data.origin?.lon], [data.destination?.lat, data.destination?.lon]], meters: 420, seconds: 330, instructions: [], provider: 'audit' } }, 'maps.reverse': { address: '1 Audit Street' }, 'maps.search': { places: [] } }[data.action];
@@ -36,6 +37,11 @@ const moved = page => page.waitForFunction(() => document.querySelector('#map-or
 const desk = { reducedMotion: 'reduce', viewport: { width: 1280, height: 800 }, isMobile: false, hasTouch: false };
 // Three at a time: they all draw on the processor.
 const steps = [
+  () => step('a transit planner that did not load is loaded again on the next search', async page => {
+    await type(page, 'origin', '10.7722, 106.6983'); await type(page, 'destination', '10.8020, 106.7415'); await page.locator('.transport-tabs button').nth(2).click();
+    await page.locator('.map-error').waitFor(); assert.match(await page.locator('.map-error').innerText(), /unavailable/);
+    await submit(page).click(); await page.locator('.route-line-chips').waitFor({ timeout: 15000 });
+  }, { lostPlanner: 1 }),
   () => step('a pin moved during a search ends that search', async (page, net) => {
     await ends(page); await pinned(page);
     net.hold('maps.route'); await submit(page).click(); await page.waitForFunction(() => document.querySelector('.map-submit')?.disabled);
@@ -63,8 +69,8 @@ const steps = [
     assert.ok(near(before, await center(page, pin)), 'The pin stands where no route can end'); assert.equal(await page.locator('#map-destination').inputValue(), '10.7770, 106.6953');
   }, desk),
   () => step('a building that failed to load is tried again after the next move', async page => {
-    const map = page.locator('.map-canvas'); await page.waitForFunction(() => document.querySelector('.map-canvas').dataset.siteModels === 'partial');
-    await page.locator('.map-view-controls button').nth(2).click(); await page.waitForFunction(() => document.querySelector('.map-canvas').dataset.siteModels === 'ready'); assert.ok(+await map.getAttribute('data-models-drawn') > 0);
+    await page.waitForFunction(() => document.querySelector('.map-canvas').dataset.siteModels === 'partial');
+    await page.locator('.map-view-controls button').nth(2).click(); await page.waitForFunction(() => { const { siteModels, modelsDrawn } = document.querySelector('.map-canvas').dataset; return siteModels === 'ready' && +modelsDrawn > 0; });
   }, { ...desk, lostModels: 2 }),
   ...[['en', 'My location'], ['ko', '내 위치'], ['vi', 'Vị trí của tôi']].map(([locale, name]) => () => step('my location is named in the chosen language: ' + locale, async page => {
     await page.locator('.language-select').selectOption(locale); await page.locator('.place-search-actions button').first().tap(); await page.waitForFunction(() => window.positions.length === 1);
