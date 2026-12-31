@@ -1,6 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import QRCode from 'qrcode';
-import { confirmOfferedKey, downloadFootage, loadCatalog, ownRoom, rememberRoom, restoreRoom, rpc, saveFootage, shareLink, Vision } from './client';
+import { confirmOfferedKey, deleteFootage, downloadFootage, loadCatalog, ownRoom, rememberRoom, restoreRoom, rpc, saveFootage, shareLink, Vision } from './client';
 import { predictionFreshness, quality, TemporalGate } from './recognition';
 import { currentModel, selectTrainingFrames, sourceIdsFor } from './fewshot';
 import { readModelCache, writeModelCache } from './model-cache';
@@ -220,10 +220,13 @@ export default function App() {
       if (room && sourceIsRoom.current) void loadRoomModel(room).catch(error => { if (roomNow.current === room) fail(error); });
     }
   }, [view]);
-  useEffect(() => { void confirmOfferedKey().then(next => {
-    if (next && visited.current?.id === next.id) visited.current = next;
-    if (next && roomNow.current?.id === next.id) { openRoom(next); setError(''); reloadRoom(); }
-  }); }, []);
+  async function takeOfferedKey() {
+    const next = await confirmOfferedKey(); if (!next) return false;
+    if (visited.current?.id === next.id) visited.current = next;
+    if (roomNow.current?.id !== next.id) return false;
+    openRoom(next); return true;
+  }
+  useEffect(() => { void takeOfferedKey().then(taken => { if (taken) reloadRoom(); }); }, []);
   // The walk and the map do not load the room, so its places are asked for when the menu that lists them opens.
   useEffect(() => { if (libraryOpen && sourceIsRoom.current && roomNow.current && asked.current !== roomNow.current) void refresh().catch(() => { /* The menu shows it, with a Retry button. */ }); }, [libraryOpen]);
   const swipe = useCallback((next: 'camera' | 'maps') => { if (next === 'maps') changeView({ view: 'maps', stop: null }); }, [changeView]);
@@ -265,10 +268,11 @@ export default function App() {
   }, [showQR, link]);
 
   async function ensureDeveloperRoom() {
-    const own = roomNow.current?.writeKey ? roomNow.current : null;
-    if (own && !visited.current) return own;
+    // The Back button may have brought somebody else's room back while a clip was being recorded or named.
+    const own = roomNow.current?.writeKey ? roomNow.current : ownRoom();
+    if (own && own === roomNow.current && !visited.current) return own;
     const target = own || await rpc<Room>('workspace.create');
-    if (!own) { openRoom(target); setRoomState('ready'); }
+    if (target !== roomNow.current) { openRoom(target); if (!own) setRoomState('ready'); }
     visited.current = null; setUseRoom(true); rememberRoom(target);
     history.replaceState(null, '', location.pathname + '?room=' + target.id);
     return target;
@@ -339,7 +343,7 @@ export default function App() {
     }
     if (!model || !stream.current || cameraGeneration.current !== currentCamera) return;
     pause();
-    try { await vision.current!.request('restore', { model }); } catch (error) { stopCamera(); throw error; }
+    try { await vision.current!.request('restore', { model }); } catch (error) { if (update) stopCamera(); throw error; } // The first start is stopped by openCamera, which also says why.
     if (!stream.current || cameraGeneration.current !== currentCamera) return;
     temporal.current = new TemporalGate(); recognizing.current = true;
     setStatus(!useRoom ? '' : model.classes.length ? 'Đã nạp bộ phân loại đã học. Hướng camera vào khu vực đã quay.' : 'Phòng chưa có mẫu. Vào Dạy một nơi để quay video trước.');
@@ -413,20 +417,21 @@ export default function App() {
       }
       const clips = await refresh(target);
       const trained = await prepareClassifier(target, clips, true);
-      preparation.current = Promise.resolve(trained);
+      if (roomNow.current?.id === target.id) preparation.current = Promise.resolve(trained);
       setError('');
       setDraft(null); setLeaving(false); setStatus(`Đã huấn luyện ${trained.classes.filter(item => !item.background).length} khu vực. Mở Camera để thử ngay.`);
     } catch (error) { fail(error); } finally { setBusy(false); }
   }
   function reloadRoom() {
-    setError('');
-    const target = roomNow.current; if (!target) return;
-    void (activeRole.current === 'user' && sourceIsRoom.current ? loadRoomModel(target) : refresh(target)).catch(fail);
+    setError(''); setRoomState('loading');
+    void takeOfferedKey().then(async () => {
+      const target = roomNow.current; if (target) await (activeRole.current === 'user' && sourceIsRoom.current ? loadRoomModel(target) : refresh(target));
+    }).catch(fail);
   }
   async function removeFootage(item: Footage) {
     if (!room) return;
     setBusy(true); setError('');
-    try { await rpc('footage.delete', { footageId: item.id }, room, true); preparation.current = null; setFootages(list => list.filter(other => other.id !== item.id)); setStatus('Đã xóa footage và các mẫu liên quan.'); await refresh(); }
+    try { await deleteFootage(room, item.id); preparation.current = null; setFootages(list => list.filter(other => other.id !== item.id)); setStatus('Đã xóa footage và các mẫu liên quan.'); await refresh(); }
     catch (error) { fail(error); } finally { setBusy(false); }
   }
   async function download(item: Footage) {
@@ -463,9 +468,9 @@ export default function App() {
     if (!room) return;
     setBusy(true); setError('');
     try {
-      await ensureVision(); const clips = await refresh();
+      await ensureVision(); const clips = await refresh(room);
       const model = await prepareClassifier(room, clips, true);
-      preparation.current = Promise.resolve(model);
+      if (roomNow.current?.id === room.id) preparation.current = Promise.resolve(model);
       setStatus(`Đã huấn luyện lại ${model.classes.filter(item => !item.background).length} khu vực từ footage đã lưu.`);
     } catch (error) { fail(error); } finally { setBusy(false); }
   }

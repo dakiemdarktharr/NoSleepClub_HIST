@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { confirmOfferedKey, ownRoom, rememberRoom, restoreRoom, rpc } from '../src/client';
+import { confirmOfferedKey, deleteFootage, ownRoom, rememberRoom, restoreRoom, rpc } from '../src/client';
 afterEach(()=>{vi.unstubAllGlobals();vi.useRealTimers();});
 describe('RPC failure recovery',()=>{
   it('aborts stalled requests and returns the registered retryable message',async()=>{
@@ -47,5 +47,19 @@ describe('room links and keys',()=>{
   it('takes the key of a good link when the stored key was wrong',async()=>{
     device();rememberRoom({id:A,readKey:other,writeKey:write});server(good);open(`/?room=${A}#view=${good}`);
     expect(await confirmOfferedKey()).toEqual({id:A,readKey:good,writeKey:write});expect(open('/')?.readKey).toBe(good);
+  });
+  it('keeps the key of a good link until the server has answered',async()=>{
+    device();rememberRoom({id:A,readKey:other});open(`/?room=${A}#view=${good}`);
+    vi.stubGlobal('fetch',vi.fn(async()=>{throw new TypeError('Failed to fetch');}));expect(await confirmOfferedKey()).toBeNull();
+    server(good);expect(await confirmOfferedKey()).toEqual({id:A,readKey:good});expect(open('/')?.readKey).toBe(good);
+  });
+  it('opens a room link while the browser blocks storage',()=>{
+    device();const blocked=()=>{throw new DOMException('Access is denied','SecurityError');};vi.stubGlobal('localStorage',{getItem:blocked,setItem:blocked});
+    expect(open(`/?room=${A}#view=${good}`)).toEqual({id:A,readKey:good});
+  });
+  it('counts a clip that is already gone as deleted, and nothing else',async()=>{
+    const reply=(error:string,status:number)=>vi.stubGlobal('fetch',vi.fn(async()=>new Response(JSON.stringify({error}),{status}))),room={id:A,readKey:good,writeKey:write};
+    reply('Không tìm thấy footage trong phòng này.',404);await deleteFootage(room,'clip');
+    reply('Mã phòng không hợp lệ hoặc không có quyền.',403);await expect(deleteFootage(room,'clip')).rejects.toThrow('Mã phòng');
   });
 });

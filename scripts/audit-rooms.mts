@@ -8,49 +8,54 @@ import { dispatch } from '../server/rpc.js';
 import { memoryDb } from '../tests/memory-db.js';
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const base = process.env.AUDIT_URL || 'http://127.0.0.1:4173', db = memoryDb(), checks: string[] = [], failures: string[] = [], errors: string[] = [];
-const WORKER = `let clips = 0; self.onmessage = ({ data: { id, action, model, sourceIds } }) => { if (action === 'restore') clips = model.sourceIds.length;
-  const result = action === 'predict' ? { label: 'model of ' + clips, reason: '', similarity: .9, inliers: 40, immediate: true, latencyMs: 5 } : action === 'train' ? { version: 'fewshot-dinov2-v3', featureModel: 'dinov2-small-q8-orb-v1', sourceIds, trainedAt: '2027-01-01T00:00:00Z', classes: [], supports: [] } : true;
-  setTimeout(() => self.postMessage({ id, result }), 20); };`;
+type Options = { slowTraining?: number; modelRefused?: boolean; storageBlocked?: boolean };
+const worker = ({ slowTraining = 20, modelRefused = false }: Options) => `let clips = 0; self.onmessage = ({ data: { id, action, model, sourceIds, t } }) => { if (action === 'restore') clips = model.sourceIds.length;
+  const result = action === 'predict' ? { label: 'model of ' + clips, reason: '', similarity: .9, inliers: 40, immediate: true, latencyMs: 5 } : action === 'extract' ? { feature: { t, embedding: Array.from({ length: 384 }, (_, i) => i ? 0 : 1), points: [], descriptors: '', width: 288, height: 512, sharpness: 99, brightness: 99 } }
+    : action === 'train' ? { version: 'fewshot-dinov2-v3', featureModel: 'dinov2-small-q8-orb-v1', sourceIds, trainedAt: '2027-01-01T00:00:00Z', classes: [], supports: [] } : true;
+  setTimeout(() => self.postMessage(${modelRefused} && action === 'restore' ? { id, error: 'refused' } : { id, result }), action === 'train' ? ${slowTraining} : 20); };`;
 const request = (ip: string) => ({ headers: { 'x-vercel-forwarded-for': ip }, socket: {} }) as any;
 async function addClip(roomId: string, label: string) {
   const footageId = randomUUID(); await db.collection('frames').insertOne({ footageId, n: 0, feature: {} } as any);
   await db.collection('footages').insertOne({ roomId, footageId, label, background: false, kind: 'reference', status: 'ready', frameCount: 1, duration: 5, size: 10, chunks: 1, mime: 'video/webm', cover: 'data:image/jpeg;base64,AA==', createdAt: new Date(), reservation: 0 } as any);
 }
+let owners = 10; // Every owner has an address of their own.
 async function makeRoom(...labels: string[]) {
-  const room = await dispatch(db, request('203.0.113.9'), { action: 'workspace.create' }) as any;
+  const room = await dispatch(db, request('203.0.113.' + ++owners), { action: 'workspace.create' }) as any;
   for (const label of labels) await addClip(room.id, label);
   return room as { id: string; readKey: string; writeKey: string };
 }
 const browser = await chromium.launch({ headless: true, args: ['--enable-unsafe-swiftshader'], ...(process.env.CHROMIUM_EXECUTABLE ? { executablePath: process.env.CHROMIUM_EXECUTABLE } : {}) });
 type Net = { calls: string[]; down: boolean; slow: number };
-async function step(name: string, stored: object | null, run: (page: any, net: Net) => Promise<void>) {
+async function step(name: string, stored: object | null, run: (page: any, net: Net, context: any) => Promise<void>, options: Options = {}) {
   const context = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, reducedMotion: 'reduce', serviceWorkers: 'block' }), net: Net = { calls: [], down: false, slow: 0 };
   await context.route((url: URL) => url.origin !== new URL(base).origin, (route: any) => route.abort());
-  await context.route(/vision\.worker/, (route: any) => route.fulfill({ contentType: 'text/javascript', body: WORKER }));
+  await context.route(/vision\.worker/, (route: any) => route.fulfill({ contentType: 'text/javascript', body: worker(options) }));
   await context.route('**/api/rpc', async (route: any) => {
     const body = JSON.parse(route.request().postData()); net.calls.push(body.action); if (net.down) return route.abort('connectionfailed');
     if (net.slow && body.action === 'workspace.get') await new Promise(resolve => setTimeout(resolve, net.slow));
     try { await route.fulfill({ json: await dispatch(db, request('203.0.113.8'), body) }); } catch (error: any) { await route.fulfill({ status: error.code || 500, json: { error: error.message } }).catch(() => {}); }
   });
   await context.addInitScript('globalThis.__name = value => value'); // tsx names inner functions with a helper the page does not have
-  await context.addInitScript((room: any) => {
+  await context.addInitScript(({ room, storageBlocked }: any) => {
     if (location.protocol === 'about:') return;
-    if (room && !localStorage.length) { localStorage.setItem('nosleepclub-hist-room-v1:' + room.id, JSON.stringify(room)); localStorage.setItem('nosleepclub-hist-room-v1', room.id); }
+    if (storageBlocked) for (const name of ['localStorage', 'indexedDB']) Object.defineProperty(window, name, { get() { throw new DOMException('Access is denied for this document.', 'SecurityError'); } });
+    else if (room && !localStorage.length) { localStorage.setItem('nosleepclub-hist-room-v1:' + room.id, JSON.stringify(room)); localStorage.setItem('nosleepclub-hist-room-v1', room.id); }
     Object.defineProperty(navigator.mediaDevices, 'getUserMedia', { value: async () => {
       const canvas = document.createElement('canvas'), context = canvas.getContext('2d')!; canvas.width = 640; canvas.height = 480; const stream = canvas.captureStream(12);
-      const draw = () => { if (stream.getVideoTracks()[0].readyState === 'ended') return; context.fillStyle = `hsl(${Math.random() * 360} 80% 50%)`; context.fillRect(0, 0, 640, 480); requestAnimationFrame(draw); }; draw(); return stream;
+      const draw = () => { if (stream.getVideoTracks()[0].readyState === 'ended') return; for (let x = 0; x < 640; x += 16) for (let y = 0; y < 480; y += 16) { context.fillStyle = Math.random() > .5 ? '#eee' : '#222'; context.fillRect(x, y, 16, 16); } setTimeout(draw, 60); }; draw(); return stream;
     } });
-  }, stored);
-  const page = await context.newPage(); page.setDefaultTimeout(8000); page.on('pageerror', (error: Error) => errors.push(error.message));
-  try { await run(page, net); checks.push(name); } catch (error) { process.exitCode = 1; failures.push(name + ': ' + (error as Error).message.split('\n').slice(0, 3).join(' ')); }
+  }, { room: stored, storageBlocked: !!options.storageBlocked });
+  context.setDefaultTimeout(8000); const page = await context.newPage(); page.on('pageerror', (error: Error) => errors.push(error.message));
+  try { await run(page, net, context); checks.push(name); } catch (error) { process.exitCode = 1; failures.push(name + ': ' + (error as Error).message.split('\n').slice(0, 3).join(' ')); }
   finally { await context.close(); }
 }
 const menu = async (page: any) => { await page.locator('.menu-button').click(); return page.getByRole('dialog'); };
 const close = (page: any) => page.locator('.modal-heading button').click();
 const places = (page: any, ...names: string[]) => page.waitForFunction((names: string[]) => JSON.stringify([...document.querySelectorAll('[role=dialog] .footage h3')].map(item => item.textContent)) === JSON.stringify(names), names);
 const result = (page: any, text: string) => page.locator('.recognition-result strong', { hasText: text }).waitFor();
+const teach = async (page: any) => { await menu(page); await page.locator('.menu-links button').nth(1).click(); await page.waitForFunction(() => location.pathname === '/teach'); };
 const link = (room: { id: string; readKey: string }) => `${base}/?room=${room.id}#view=${room.readKey}`;
-const own = await makeRoom('My clip'), friend = await makeRoom('Friend clip'), two = await makeRoom('One', 'Two'), pair = await makeRoom('One', 'Two');
+const own = await makeRoom('My clip'), friend = await makeRoom('Friend clip'), two = await makeRoom('One', 'Two'), pair = await makeRoom('One', 'Two'), mine = await makeRoom('Old clip'), tabs = await makeRoom('One', 'Two');
 const steps = [
   () => step('after opening a friend\'s room, teaching and its QR code go back to the own room, the camera keeps the friend\'s', own, async (page, net) => {
     await page.goto(link(friend)); await page.locator('.camera-start-page p', { hasText: '1' }).waitFor(); await menu(page); await places(page, 'Friend clip');
@@ -90,6 +95,29 @@ const steps = [
   () => step('a room camera that was ready still starts while the database is away', own, async (page, net) => {
     await page.goto(base + '/camera'); await page.locator('.camera-start-page p', { hasText: '1' }).waitFor(); await page.waitForTimeout(500); await page.locator('.bottom-nav a').first().click(); await page.waitForFunction(() => location.pathname === '/');
     net.down = true; await page.locator('.bottom-nav a').nth(1).click(); await page.waitForFunction(() => location.pathname === '/camera'); await page.locator('.camera-start').click(); await result(page, 'model of 1');
+  }),
+  () => step('a clip saved after the Back button goes to the own room, not to a new one', mine, async (page, net) => {
+    await page.goto(link(friend)); await page.locator('.camera-start-page p', { hasText: '1' }).waitFor(); await teach(page);
+    await page.locator('.camera-start').click(); await page.waitForTimeout(500); await page.locator('.capture-button').click(); await page.waitForTimeout(1500); await page.goBack();
+    await page.locator('#place-name').fill('New clip'); await page.locator('.draft-form .primary').click(); await page.locator('#place-name').waitFor({ state: 'detached' });
+    assert.ok(!net.calls.includes('workspace.create'), 'a new room was made'); await page.goto(base + '/teach'); await menu(page); await places(page, 'New clip', 'Old clip');
+  }),
+  () => step('retraining the own room does not change the camera of the friend\'s room', two, async (page) => {
+    await page.goto(link(friend)); await page.locator('.camera-start-page p', { hasText: '1' }).waitFor(); await teach(page); await menu(page); await page.locator('.footage').first().waitFor();
+    await page.locator('.advanced-tools summary').click(); await page.locator('.advanced-tools button').first().click(); await page.waitForTimeout(400); await page.goBack(); await page.waitForFunction(() => location.pathname === '/camera');
+    await page.waitForTimeout(1800); await page.locator('.camera-start').click(); await result(page, 'model of 1');
+  }, { slowTraining: 1200 }),
+  () => step('a camera that cannot load its places says so', own, async page => {
+    await page.goto(base + '/camera'); await page.locator('.camera-start').click(); await page.locator('.error-toast').waitFor(); await page.locator('.camera-start').waitFor();
+  }, { modelRefused: true }),
+  () => step('a room link works while the browser blocks storage', null, async page => { await page.goto(link(friend)); await page.locator('.camera-start-page p', { hasText: '1' }).waitFor(); }, { storageBlocked: true }),
+  () => step('a good link opened during an outage repairs a wrong key on Retry', { id: friend.id, readKey: 'f'.repeat(64) }, async (page, net) => {
+    net.down = true; await page.goto(link(friend)); await page.locator('.room-failed button').waitFor(); net.down = false; await page.locator('.room-failed button').click(); await page.locator('.camera-start-page p', { hasText: '1' }).waitFor();
+  }),
+  () => step('a clip deleted in another tab leaves the list', tabs, async (page, _net, context) => {
+    const other = await context.newPage(); for (const tab of [page, other]) { await tab.goto(base + '/teach'); await menu(tab); await tab.locator('.footage').nth(1).waitFor(); }
+    const gone = await page.locator('.footage h3').first().innerText(), remove = (tab: any) => tab.locator('.footage', { hasText: gone }).locator('button', { hasText: 'Delete' }).click();
+    for (const tab of [page, other]) { await remove(tab); await tab.locator('.footage', { hasText: gone }).waitFor({ state: 'detached' }); assert.equal(await tab.locator('[role=dialog] .warning').count(), 0); }
   }),
 ];
 // Three at a time: they all draw on the processor.

@@ -5,7 +5,7 @@ export async function rpc<T>(action: string, data: Record<string, unknown> = {},
     const response = await fetch('/api/rpc', { method: 'POST', signal: controller.signal, headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ action, ...data, ...(room ? { roomId: room.id, key: write ? room.writeKey : room.writeKey || room.readKey } : {}) }) });
     const result = await response.json().catch(() => { throw new Error('Không kết nối được máy chủ.'); });
-    if (!response.ok) throw new Error(result.error || 'Không kết nối được máy chủ.');
+    if (!response.ok) throw Object.assign(new Error(result.error || 'Không kết nối được máy chủ.'), { status: response.status });
     return result as T;
   } catch (error) { if (controller.signal.aborted || error instanceof TypeError) throw new Error('Không kết nối được máy chủ.'); throw error; }
   finally { clearTimeout(timeout); }
@@ -23,14 +23,17 @@ export async function loadCatalog(room: Room, footages: Footage[]) {
   return frames;
 }
 function toBase64(buffer: ArrayBuffer) { let text = ''; for (const byte of new Uint8Array(buffer)) text += String.fromCharCode(byte); return btoa(text); }
+/** Deletes a clip; one that is gone already, for example deleted in another tab, counts as deleted. */
+export async function deleteFootage(room: Room, footageId: string) {
+  try { await rpc('footage.delete', { footageId }, room, true); }
+  catch (error) { if ((error as Error).message !== 'Không tìm thấy footage trong phòng này.') throw error; }
+}
 // Clips whose upload broke off while the server could not be told to drop them.
 const abandoned = new Map<string, string>();
 export async function saveFootage(room: Room, video: Blob, frames: Feature[], metadata: { label: string; siteId?: string; background: boolean; kind: 'reference' | 'validation'; duration: number; cover: string }, progress: (value: string) => void) {
   const chunks = Math.ceil(video.size / CHUNK_SIZE);
   for (const [id, roomId] of abandoned) if (roomId === room.id) {
-    try { await rpc('footage.delete', { footageId: id }, room, true); }
-    catch (error) { if ((error as Error).message !== 'Không tìm thấy footage trong phòng này.') throw error; }
-    abandoned.delete(id);
+    await deleteFootage(room, id); abandoned.delete(id);
   }
   const created = await rpc<{ id: string }>('footage.create', { data: { ...metadata, model: MODEL, size: video.size, chunks, frameCount: frames.length, mime: video.type.startsWith('video/mp4') ? 'video/mp4' : 'video/webm' } }, room, true);
   try {
@@ -60,7 +63,10 @@ export async function downloadFootage(room: Room, footage: Footage, progress: (v
   return new Blob(parts, { type: footage.mime });
 }
 const STORAGE = 'nosleepclub-hist-room-v1', OWN = 'nosleepclub-hist-own-room-v1';
-const storedRoom = (id: string | null) => { const room = id && JSON.parse(localStorage.getItem(STORAGE + ':' + id) || 'null') as Room | null; return room && room.id === id ? room : null; };
+const storedRoom = (id: string | null) => {
+  try { const room = id && JSON.parse(localStorage.getItem(STORAGE + ':' + id) || 'null') as Room | null; return room && room.id === id ? room : null; }
+  catch { return null; } // Blocked storage knows no rooms; the key in a link still works.
+};
 export function rememberRoom(room: Room) {
   try { localStorage.setItem(STORAGE + ':' + room.id, JSON.stringify(room)); localStorage.setItem(STORAGE, room.id); if (room.writeKey) localStorage.setItem(OWN, room.id); }
   catch { /* The current session still works when persistent browser storage is unavailable. */ }
@@ -76,10 +82,10 @@ export function ownRoom(): Room | null {
 let offered: Room | null = null;
 /** A link whose key differs from the stored one replaces it only after the server accepted that key. */
 export async function confirmOfferedKey(): Promise<Room | null> {
-  const candidate = offered; offered = null; if (!candidate) return null;
-  try { await rpc('workspace.get', {}, candidate); } catch { return null; }
-  let known: Room | null = null; try { known = storedRoom(candidate.id); } catch { /* Used for this visit only. */ }
-  const room = { ...known, ...candidate }; rememberRoom(room); return room;
+  const candidate = offered; if (!candidate) return null;
+  try { await rpc('workspace.get', {}, candidate); }
+  catch (error) { if ((error as { status?: number }).status === 403) offered = null; return null; } // Unanswered is not refused: Retry asks again.
+  offered = null; const room = { ...storedRoom(candidate.id), ...candidate }; rememberRoom(room); return room;
 }
 export function restoreRoom(): Room | null {
   try {
