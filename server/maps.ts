@@ -18,8 +18,9 @@ const BUSY = 'Bản đồ đang bận. Thử lại sau vài giây.';
 async function lease(db: Db, bucket: string, hold: number) {
   for (let attempt = 0; attempt < 16; attempt++) {
     try {
-      await db.collection('limits').findOneAndUpdate({ bucket, availableAt: { $lte: Date.now() } }, { $set: { availableAt: Date.now() + hold, expiresAt: new Date(Date.now() + HOUR) } }, { upsert: true });
-      return;
+      const now = Date.now(), availableAt = now + hold;
+      await db.collection('limits').findOneAndUpdate({ bucket, availableAt: { $lte: now } }, { $set: { availableAt, expiresAt: new Date(now + HOUR) } }, { upsert: true });
+      return availableAt;
     } catch (error) { if ((error as { code?: number }).code !== 11000) throw error; await pause(300); }
   }
   throw new MapsError(429, BUSY);
@@ -62,8 +63,15 @@ async function cached<T>(db: Db, key: string, service: string, client: string, g
     await upstreamSlot(db, service);
     // Queue times are reservations. A late database reply or wake-up can bring
     // consecutive callers together, so check the shared gap again at dispatch.
-    await lease(db, 'maps-dispatch:' + service, UPSTREAM_GAP);
-    data = await get();
+    // Leave time for the grant itself to arrive. Only the holder may shorten
+    // the lease, and only once the provider request has actually started.
+    const bucket = 'maps-dispatch:' + service;
+    const availableAt = await lease(db, bucket, UPSTREAM_WAIT + UPSTREAM_GAP);
+    if (Date.now() + UPSTREAM_GAP > availableAt) throw new MapsError(429, BUSY);
+    [data] = await Promise.all([
+      get(),
+      db.collection('limits').updateOne({ bucket, availableAt }, { $set: { availableAt: Date.now() + UPSTREAM_GAP } }),
+    ]);
   }
   finally { await db.collection('limits').updateOne({ bucket: turn }, { $set: { availableAt: Date.now() + (used > BURST ? YIELD : 0) } }); }
   await db.collection('maps_cache').updateOne({ key: digest }, { $set: { data, expiresAt: new Date(Date.now() + 86400000) } }, { upsert: true });

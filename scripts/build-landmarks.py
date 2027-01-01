@@ -5,12 +5,15 @@ No downloaded mesh, photograph, texture, font or add-on is embedded in the asset
 """
 import bpy, json, math, hashlib, struct, sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from mathutils import Vector
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / 'assets/landmarks'
 OUTPUT = ROOT / 'public/models/sites'
 PREVIEW = ROOT / '.tmp/landmark-previews'
+if OUTPUT.resolve() != ROOT / 'public/models/sites':
+    raise ValueError('Unexpected landmark output folder')
 for folder in [SOURCE, OUTPUT, PREVIEW]: folder.mkdir(parents=True, exist_ok=True)
 data = json.loads((SOURCE / 'sites.json').read_text(encoding='utf8'))
 bpy.ops.preferences.addon_enable(module='io_scene_gltf2')
@@ -283,9 +286,18 @@ def join_geometry(name, dimensions):
 
 def export_model(obj, slug, lod):
     bpy.ops.object.select_all(action='DESELECT');obj.hide_set(False);obj.select_set(True);bpy.context.view_layer.objects.active=obj
-    path=OUTPUT/(slug+'-'+lod+'.glb')
-    bpy.ops.export_scene.gltf(filepath=str(path),export_format='GLB',use_selection=True,use_active_scene=True,export_apply=True,export_yup=True,export_normals=True,export_texcoords=False,export_animations=False,export_cameras=False,export_lights=False)
-    raw=path.read_bytes();digest=hashlib.sha256(raw).hexdigest()[:12];hashed=path.with_name(slug+'-'+lod+'-'+digest+'.glb');path.replace(hashed)
+    with TemporaryDirectory(dir=OUTPUT) as staging:
+        path = Path(staging) / 'model.glb'
+        bpy.ops.export_scene.gltf(filepath=str(path),export_format='GLB',use_selection=True,use_active_scene=True,export_apply=True,export_yup=True,export_normals=True,export_texcoords=False,export_animations=False,export_cameras=False,export_lights=False)
+        raw = path.read_bytes()
+    digest = hashlib.sha256(raw).hexdigest()[:12]
+    hashed = OUTPUT / f'{slug}-{lod}-{digest}.glb'
+    try:
+        with hashed.open('xb') as destination:
+            destination.write(raw)
+    except FileExistsError:
+        if hashed.is_symlink() or hashed.read_bytes() != raw:
+            raise
     # Export statistics come from the actual glTF accessor, not the editable Blender quad count.
     size=struct.unpack_from('<I',raw,12)[0];gltf=json.loads(raw[20:20+size]);primitive=gltf['meshes'][0]['primitives'][0]
     return {'url':'/models/sites/'+hashed.name,'bytes':len(raw),'triangles':gltf['accessors'][primitive['indices']]['count']//3}
@@ -304,12 +316,20 @@ for site in data['sites']:
     catalog.append(record)
     print('HIST_MODEL '+json.dumps(record))
 
-# Remove only stale generated GLBs under the resolved output folder.
-assert OUTPUT.resolve().is_relative_to(ROOT.resolve())
-keep={Path(row[lod]['url']).name for row in catalog for lod in ['near','far']}
-for path in OUTPUT.glob('*.glb'):
-    if path.name not in keep:path.unlink()
-(ROOT/'src/maps/siteModelCatalog.json').write_text(json.dumps(catalog,indent=2)+'\n',encoding='utf8')
+# A file is ours to remove only if the previous catalog and content hash agree.
+manifest = ROOT / 'src/maps/siteModelCatalog.json'
+previous = json.loads(manifest.read_text(encoding='utf8')) if manifest.exists() else []
+keep = {row[lod]['url'] for row in catalog for lod in ['near', 'far']}
+manifest.write_text(json.dumps(catalog, indent=2)+'\n', encoding='utf8')
+for row in previous:
+    for lod in ['near', 'far']:
+        url = row[lod]['url']
+        path = OUTPUT / Path(url).name
+        if url in keep or path.is_symlink() or not path.is_file():
+            continue
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()[:12]
+        if url == '/models/sites/' + path.name and path.name == f"{row['slug']}-{lod}-{digest}.glb":
+            path.unlink()
 
 # Save editable scenes with camera/light rigs, then render a small verification view per site.
 for scene in list(bpy.data.scenes):

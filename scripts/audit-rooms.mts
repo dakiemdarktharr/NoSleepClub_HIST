@@ -50,6 +50,10 @@ async function step(name: string, stored: object | null, run: (page: any, net: N
     else if (room && !localStorage.length) { localStorage.setItem('nosleepclub-hist-room-v1:' + room.id, JSON.stringify(room)); localStorage.setItem('nosleepclub-hist-room-v1', room.id); }
     Object.defineProperty(navigator.mediaDevices, 'getUserMedia', { value: async () => {
       const canvas = document.createElement('canvas'), context = canvas.getContext('2d')!; canvas.width = portrait ? 240 : 640; canvas.height = portrait ? 512 : 480; const stream = canvas.captureStream(12);
+      if ((window as any).gate) {
+        (window as any).lateTrack ||= stream.getVideoTracks()[0];
+        await (window as any).gate();
+      }
       if (portrait) {
         const pixels = context.createImageData(canvas.width, canvas.height);
         let seed = 42;
@@ -120,7 +124,74 @@ async function publishModel(roomId: string) {
 }
 const racing = await makeRoom('Keep', 'Remove'), failing = await makeRoom('Keep', 'Remove'), guest = await makeRoom('Guest');
 const changing = await makeRoom('Own');
+const saved = await makeRoom(), failedSave = await makeRoom();
 const steps = [
+  ...[false, true].map(fail => () => step('saving closes the discard prompt even if the upload ' + (fail ? 'fails' : 'succeeds'), fail ? failedSave : saved, async (page, net, context) => {
+    let resume!: () => void;
+    const held = new Promise<void>(resolve => { resume = resolve; });
+    await context.route('**/api/rpc', async (route: any) => {
+      if (route.request().postDataJSON().action === 'footage.create') {
+        await held;
+        if (fail) return route.abort('connectionfailed');
+      }
+      await route.fallback();
+    });
+    await page.goto(base + '/teach'); await page.locator('.camera-start').click();
+    await page.locator('.capture-button').click(); await page.waitForTimeout(1500); await page.locator('.capture-button').click();
+    await page.locator('#place-name').fill('Pending'); await close(page); await page.locator('.leaving').waitFor();
+    const uploading = page.waitForRequest((r: any) => r.url().endsWith('/api/rpc') && r.postDataJSON().action === 'footage.create');
+    await page.locator('.draft-form .primary').click(); await uploading;
+    const discard = page.locator('.leaving button').last();
+    const accepted = await discard.count() && await discard.isEnabled();
+    if (accepted) await discard.click();
+    resume();
+    if (fail) {
+      await page.waitForFunction(() => !document.querySelector('#place-name') || document.querySelector('.draft-form .primary:enabled'));
+      assert.equal(await page.locator('#place-name').count(), 1, 'lost the draft after a failed save');
+      assert.equal(await page.locator('#place-name').inputValue(), 'Pending');
+      await close(page); await discard.click(); await page.locator('#place-name').waitFor({ state: 'detached' });
+    } else {
+      await page.waitForFunction(() => !document.querySelector('#place-name') && !document.querySelector('.menu-button:disabled'));
+      assert.equal(net.created, true);
+      assert.ok(!accepted, 'accepted Discard and still saved the video');
+      await menu(page); await places(page, 'Pending');
+    }
+  })),
+  ...['Back', 'hidden'].map(reason => () => step('cancel pending camera permission on ' + reason, guest, async page => {
+    await page.goto(base + '/'); await page.locator('.bottom-nav a').nth(1).click(); await page.locator('.camera-start').waitFor();
+    await page.evaluate(() => {
+      const w = window as any;
+      w.pending = [];
+      w.gate = () => new Promise<void>(resolve => w.pending.push(resolve));
+    });
+    await page.locator('.camera-start').click(); await page.waitForFunction(() => (window as any).pending.length === 1);
+    if (reason === 'Back') {
+      await page.goBack(); await page.locator('.cover-foot .primary').waitFor();
+    } else {
+      await page.evaluate(() => {
+        Object.defineProperty(document, 'hidden', { configurable: true, value: true });
+        document.dispatchEvent(new Event('visibilitychange')); Reflect.deleteProperty(document, 'hidden');
+      });
+    }
+    await page.waitForTimeout(200);
+    assert.ok(await page.locator('.menu-button').isEnabled(), 'navigation still locked');
+    if (reason === 'Back') await page.locator('.bottom-nav a').nth(1).click();
+    await page.locator('.camera-start').click(); await page.waitForFunction(() => (window as any).pending.length === 2);
+    await page.evaluate(() => (window as any).pending[0]());
+    await page.waitForFunction(() => (window as any).lateTrack?.readyState === 'ended');
+    assert.ok(await page.locator('.camera-start').isDisabled(), 'old reply unlocked the newer request');
+    await page.evaluate(() => (window as any).pending[1]()); await result(page, 'model of 1');
+  })),
+  () => step('a cancelled room refresh does not lose the last ready model during an outage', guest, async (page, net) => {
+    await page.goto(base + '/camera'); await page.locator('.camera-start').click(); await result(page, 'model of 1');
+    const walk = page.locator('.bottom-nav a').first(), camera = page.locator('.bottom-nav a').nth(1);
+    await walk.click(); await page.locator('.cover-foot .primary').waitFor();
+    const release = holdReply(net, 'workspace.get', true);
+    await camera.click(); await waitUntilHeld(page, net);
+    await walk.click(); await page.locator('.cover-foot .primary').waitFor(); await release(page);
+    net.down = true; await camera.click(); await page.locator('.room-failed').waitFor();
+    await page.locator('.camera-start').click(); await result(page, 'model of 1');
+  }),
   () => step('a teaching worker failure after Back does not interrupt the walk', null, async (page, _net, context) => {
     let release!: () => void;
     const held = new Promise<void>(resolve => { release = resolve; });

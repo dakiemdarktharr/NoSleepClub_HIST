@@ -292,13 +292,13 @@ describe('per-client limits', () => {
 });
 
 describe('shared map service', () => {
-  it('still spaces provider calls when a reserved slot is delivered late', async () => {
+  it.each([['maps-upstream:', 500], ['maps-dispatch:', 900], ['maps-dispatch:', 2600], ['maps-dispatch:', 7000]] as const)('still spaces provider calls when %s is delivered %i ms late', async (bucket, delay) => {
     const starts: number[] = [];
     vi.stubGlobal('fetch', vi.fn(async () => {
       starts.push(Date.now());
       return new Response(JSON.stringify({ features: [] }));
     }));
-    // The first caller has booked a slot, but only learns about it half a second later.
+    // The first caller learns about the reservation or dispatch grant late.
     const store = db;
     let delayed = false;
     db = { collection(name: string) {
@@ -311,16 +311,26 @@ describe('shared map service', () => {
         }
         return async (...args: Parameters<typeof rows.findOneAndUpdate>) => {
           const result = await rows.findOneAndUpdate(...args);
-          if (!delayed && String(args[0].bucket).startsWith('maps-upstream:')) {
+          if (!delayed && String(args[0].bucket).startsWith(bucket)) {
             delayed = true;
-            await new Promise(done => setTimeout(done, 500));
+            if (delay === 7000) later(delay);
+            else await new Promise(done => setTimeout(done, delay));
           }
           return result;
         };
       } });
     } } as unknown as Db;
-    await call('203.0.113.1', 'maps.search', { query: 'first' });
-    await call('203.0.113.2', 'maps.search', { query: 'second' });
+    const first = call('203.0.113.1', 'maps.search', { query: 'first' });
+    if (delay === 7000) {
+      await expect(first).rejects.toMatchObject({ code: 429 });
+      expect(starts).toHaveLength(0);
+      return;
+    }
+    if (delay > 1200) {
+      await vi.waitFor(() => expect(delayed).toBe(true));
+      await new Promise(done => setTimeout(done, delay - 300));
+    } else await first;
+    await Promise.all([first, call('203.0.113.2', 'maps.search', { query: 'second' })]);
     expect(starts).toHaveLength(2);
     expect(starts[1] - starts[0]).toBeGreaterThanOrEqual(1100);
   }, 15000);
