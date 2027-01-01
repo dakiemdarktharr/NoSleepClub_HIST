@@ -16,10 +16,13 @@ function ready() {
       (cv as typeof cv & { onRuntimeInitialized: () => void }).onRuntimeInitialized = () => { clearTimeout(timeout); resolve(); };
     });
     env.allowLocalModels = false;
+    // Pipeline discovery and progress metadata omit the revision passed to pipeline().
+    const revision = '8b1f705a3a7f6f062f6bdd21986c1583d3ef105d';
+    env.remotePathTemplate = `{model}/resolve/${revision}/`;
     env.backends.onnx.wasm!.numThreads = 1;
     env.backends.onnx.wasm!.wasmPaths = `${self.location.origin}/ort/`;
     extractor = await pipeline('image-feature-extraction', 'onnx-community/dinov2-small', {
-      dtype: 'q8', device: 'wasm', revision: '8b1f705a3a7f6f062f6bdd21986c1583d3ef105d',
+      dtype: 'q8', device: 'wasm', revision,
       progress_callback: (progress: { status: string; progress?: number }) => self.postMessage({ event: 'progress', message: progress.status === 'progress' ? `Đang tải model: ${Math.round(progress.progress || 0)}%` : 'Đang chuẩn bị bộ nhận diện…' }),
     }) as ImageFeatureExtractionPipeline;
   })().catch(error => { initialization = undefined; throw error; });

@@ -5,6 +5,12 @@ const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright')
 const browser = await chromium.launch({ headless:true, args:['--enable-unsafe-swiftshader'], ...(process.env.CHROMIUM_EXECUTABLE ? { executablePath:process.env.CHROMIUM_EXECUTABLE } : {}) });
 try {
  const page = await browser.newPage({viewport:{width:390,height:844},isMobile:true,hasTouch:true}), errors=[];
+ const revisions = new Set();
+ const firstModelRequest = page.waitForRequest(request => new URL(request.url()).pathname.startsWith('/onnx-community/dinov2-small/resolve/'), { timeout: 90000 });
+ page.on('request', request => {
+  const revision = new URL(request.url()).pathname.match(/^\/onnx-community\/dinov2-small\/resolve\/([^/]+)\//)?.[1];
+  if (revision) revisions.add(revision);
+ });
  page.on('pageerror',error=>errors.push(error.message));
  await page.addInitScript(()=>{
   window.fixtureSite='post-office'; window.fixtureTracks=[];
@@ -26,6 +32,8 @@ try {
  for(const [id,name]of[['post-office','Central Post Office'],['cathedral','Notre Dame Cathedral'],['palace','Independence Palace']]){
   await page.evaluate(id=>{window.fixtureSite=id;},id);
   await camera();
+  await firstModelRequest;
+  assert.deepEqual([...revisions], ['8b1f705a3a7f6f062f6bdd21986c1583d3ef105d'], 'Model discovery and inference must use the pinned revision');
   await page.waitForFunction(name=>document.querySelector('.recognition-result.matched strong')?.textContent===name,name,{timeout:90000});
   await page.locator('.recognized-story').click(); await view('/walk/'+id);
   await page.waitForFunction(id=>document.querySelector('.stop-'+id)?.inert===false,id);
