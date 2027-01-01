@@ -418,11 +418,12 @@ export default function App() {
     }
   }
   async function startRecognition(update = false, target = room) {
-    const currentCamera = cameraGeneration.current, current = inContext(target);
+    const currentCamera = cameraGeneration.current, roomSource = sourceIsRoom.current;
+    // Confirming a room key does not replace a public model being loaded or restored.
+    const current = roomSource ? inContext(target) : () => !sourceIsRoom.current && currentCamera === cameraGeneration.current;
     const pause = () => { setPrediction(emptyPrediction); recognizing.current = false; generation.current++; };
     if (!update) pause(); // An update keeps recognizing with the old model until the new one is there.
     let model: TrainedClassifier | null;
-    const roomSource = sourceIsRoom.current;
     if (roomSource && target) {
       if (update) {
         try {

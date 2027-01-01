@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { dispatch } from '../server/rpc.js';
 import { trainFewShot } from '../src/fewshot.js';
+import { PUBLIC_MODEL_URL, PUBLIC_REFERENCE_IDS } from '../src/tour/publicModel.js';
 import { memoryDb } from '../tests/memory-db.js';
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const base = process.env.AUDIT_URL || 'http://127.0.0.1:4173', db = memoryDb(), checks: string[] = [], failures: string[] = [], errors: string[] = [];
@@ -126,6 +127,25 @@ const racing = await makeRoom('Keep', 'Remove'), failing = await makeRoom('Keep'
 const changing = await makeRoom('Own');
 const saved = await makeRoom(), failedSave = await makeRoom();
 const steps = [
+  () => step('a late room confirmation does not interrupt loading the public model', { id: guest.id, readKey: 'f'.repeat(64) }, async (page, net) => {
+    const confirm = holdReply(net, 'workspace.get');
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    const model = trainFewShot(PUBLIC_REFERENCE_IDS.map((id, i) => ({
+      footageId: id, label: 'tour:' + id.split(':')[1], background: false,
+      embedding: PUBLIC_REFERENCE_IDS.map((_, j) => i === j ? 1 : 0),
+    })) as any, [...PUBLIC_REFERENCE_IDS].sort());
+    await page.route('**' + PUBLIC_MODEL_URL, async (route: any) => {
+      await pending; await route.fulfill({ json: model });
+    });
+    await page.goto(link(guest)); await waitUntilHeld(page, net);
+    await menu(page); await page.locator('.tour-source-choice select').selectOption('public'); await close(page);
+    const loading = page.waitForRequest('**' + PUBLIC_MODEL_URL);
+    await page.locator('.camera-start').click(); await loading;
+    await confirm(page); release();
+    await result(page, 'model of ' + PUBLIC_REFERENCE_IDS.length);
+    assert.equal(await page.locator('.error-toast').count(), 0);
+  }),
   () => step('a failed refresh during initial model loading lets the visitor restart', null, async (page, net) => {
     const release = holdReply(net, 'model.get');
     await page.goto(link(guest)); await waitUntilHeld(page, net);

@@ -30,8 +30,27 @@ export async function deleteFootage(room: Room, footageId: string) {
 }
 // Clips whose upload broke off while the server could not be told to drop them.
 const abandoned = new Map<string, string>();
+// A lost final reply can mean the server already published this recording.
+// Keep only the IDs needed for a retry while the draft itself is still alive.
+const unconfirmed = new WeakMap<Blob, Map<string, string>>();
 export async function saveFootage(room: Room, video: Blob, frames: Feature[], metadata: { label: string; siteId?: string; background: boolean; kind: 'reference' | 'validation'; duration: number; cover: string }, progress: (value: string) => void) {
   const chunks = Math.ceil(video.size / CHUNK_SIZE);
+  const draft = JSON.stringify([room.id, metadata.label, metadata.siteId, metadata.kind, metadata.background, metadata.duration, metadata.cover, frames.length]);
+  const attempts = unconfirmed.get(video) ?? new Map<string, string>();
+  const previous = attempts.get(draft);
+  async function complete(footageId: string) {
+    // Completion is idempotent for both pending and already-ready clips.
+    await rpc('footage.complete', { footageId }, room, true);
+    attempts.delete(draft);
+    return footageId;
+  }
+  if (previous) {
+    try { return await complete(previous); }
+    catch (error) {
+      if ((error as { status?: number }).status !== 404 || (error as Error).message !== 'Không tìm thấy footage trong phòng này.') throw error;
+      attempts.delete(draft); // The server reclaimed the unfinished upload or it was removed.
+    }
+  }
   for (const [id, roomId] of abandoned) if (roomId === room.id) {
     await deleteFootage(room, id); abandoned.delete(id);
   }
@@ -45,13 +64,15 @@ export async function saveFootage(room: Room, video: Blob, frames: Feature[], me
       progress(`Đang lưu frame ${Math.min(offset + 6, frames.length)}/${frames.length}`);
       await rpc('footage.frames', { footageId: created.id, offset, frames: frames.slice(offset, offset + 6) }, room, true);
     }
-    await rpc('footage.complete', { footageId: created.id }, room, true);
-    return created.id;
   } catch (error) {
     // A failed upload must not become a partial recognition source or consume quota forever.
     try { await rpc('footage.delete', { footageId: created.id }, room, true); } catch { abandoned.set(created.id, room.id); /* Dropped before the next save, so a retry never stores the clip twice. */ }
     throw error;
   }
+  // After this point automatic deletion could erase a completed clip.
+  attempts.set(draft, created.id);
+  unconfirmed.set(video, attempts);
+  return complete(created.id);
 }
 export async function downloadFootage(room: Room, footage: Footage, progress: (value: string) => void) {
   const parts: Uint8Array<ArrayBuffer>[] = [];

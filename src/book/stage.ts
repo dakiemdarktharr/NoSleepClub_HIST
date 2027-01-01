@@ -32,6 +32,7 @@ export class PaperBook {
   private frame = 0; private last = 0; private visible = true; private disposed = false; private width = 1; private height = 1; private narrow = false;
   private minuteTimer = 0;
   onReady: () => void = () => {};
+  onFailure: () => void = () => {};
   onFrame: (pose: Pose) => void = () => {};
   constructor(private canvas: HTMLCanvasElement, private still = false) {
     this.renderer = new WebGLRenderer({ canvas, alpha: true, antialias: true, powerPreference: 'high-performance' });
@@ -121,7 +122,19 @@ export class PaperBook {
   private ensure(index: number, gently = false) {
     if (index < 0 || index >= SPREADS.length) return Promise.resolve();
     let job = this.building.get(index);
-    if (!job) { const narrow = this.narrow; job = this.make(index, gently).then(built => { if (this.disposed || narrow !== this.narrow) { this.discard(built.node); return; } this.spreads.set(index, built); this.scene.add(built.node); this.setClock(); this.wake(); }); this.building.set(index, job); }
+    if (!job) {
+      job = this.make(index, gently).then(built => {
+        if (this.disposed || this.building.get(index) !== job) { this.discard(built.node); return; }
+        this.spreads.set(index, built); this.scene.add(built.node); this.setClock(); this.wake();
+      }).catch(() => {
+        if (this.disposed || this.building.get(index) !== job) return;
+        // A failed preload can be retried when the reader reaches this page.
+        // If the reader is already here, keep the illustration visible with a still.
+        this.building.delete(index);
+        if (Math.abs(this.target.progress - index) < 1) this.onFailure();
+      });
+      this.building.set(index, job);
+    }
     return job;
   }
   private async make(index: number, gently: boolean): Promise<Built> {

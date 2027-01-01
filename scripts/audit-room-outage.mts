@@ -79,7 +79,9 @@ try {
   checks.push('partial upload: a second visitor with the read link sees only the finished clip');
   let finished = false; fault = action => finished ? 'offline' : action === 'footage.complete' ? (finished = true, 'reply') : undefined;
   await save(owner); await refused(owner, DOWN); assert.deepEqual(await stored(), ['Church:ready', 'Desk:ready']);
+  const finishedId = (await db.collection('footages').findOne({ label: 'Church' }))!.footageId;
   recovered(); await save(owner); await accepted(owner); assert.deepEqual(await stored(), ['Church:ready', 'Desk:ready']);
+  assert.equal((await db.collection('footages').findOne({ label: 'Church' }))!.footageId, finishedId, 'a retry replaced the completed upload');
   checks.push('lost reply: saving again leaves one copy, no half clip');
 
   // 4. A room that cannot be loaded never looks empty.

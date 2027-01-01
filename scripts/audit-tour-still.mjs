@@ -61,4 +61,36 @@ await check('what the caches hold', NARROW, async page => {
   for (let i = 0; i < 5; i++) for (const size of ['', 'n']) assert.ok(cached.includes(`${base}/book/${size}${i}.webp`), `${size}${i}.webp`);
   assert.deepEqual(cached.filter(url => !url.startsWith(base + '/') || /\/api\/|room=|huggingface|\.onnx|tile/.test(url.replace('indochine-tiles', ''))), []);
 });
+// A background load can fail before the reader ever sees the last page.
+for (const recovers of [true, false]) {
+  const name = recovers ? 'retry the last illustration on demand' : 'show a still if the last illustration stays unavailable';
+  const context = await browser.newContext({ viewport: WIDE, serviceWorkers: 'block', reducedMotion: 'reduce' });
+  const page = await context.newPage(), errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  let attempts = 0;
+  try {
+    await page.route('**/art/dragon.svg', route => {
+      if (route.request().resourceType() !== 'fetch') return route.fallback();
+      if (++attempts === 1 || !recovers) return route.fulfill({ status: 503, body: 'Unavailable' });
+      return route.fallback();
+    });
+    await page.addInitScript(() => { window.requestIdleCallback = callback => setTimeout(callback, 0); });
+    const first = page.waitForResponse(response => response.url().endsWith('/art/dragon.svg') && response.status() === 503);
+    await page.goto(base + '/'); await page.locator('.book[data-drawn="live"]').waitFor();
+    await first; await page.waitForTimeout(300);
+    await page.evaluate(() => scrollTo(0, document.body.scrollHeight));
+    await page.waitForFunction(() => location.pathname === '/walk/end');
+    for (let i = 0; i < 50 && attempts < 2; i++) await page.waitForTimeout(100);
+    assert.equal(attempts, 2, 'the failed preload was not retried on demand');
+    if (recovers) {
+      await page.waitForTimeout(500);
+      assert.ok(await page.locator('.book[data-drawn="live"] .last-face').isVisible());
+    } else {
+      await page.waitForFunction(() => document.querySelector('.last-face .still')?.naturalWidth > 0);
+      assert.equal(await page.locator('.book').getAttribute('data-drawn'), 'still');
+    }
+    assert.deepEqual(errors, []); checks.push(name);
+  } catch (error) { failed.push(name); console.error('FAIL ' + name + ' ' + error.message.split('\n')[0]); }
+  finally { await context.close(); }
+}
 await browser.close(); console.log(JSON.stringify({ passed: checks, failed }, null, 2)); if (failed.length) process.exitCode = 1;

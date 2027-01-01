@@ -73,15 +73,20 @@ export default function Book({ state, dispatch, persisted, active, stop, scrolle
     if (!wanted) return;
     let dead = false, instance: PaperBook | null = null; const host = canvas.current!;
     if (!host) return;
+    const fallback = () => {
+      instance?.dispose(); instance = null;
+      if (!dead) { book.current = null; setDrawn('still'); measure(); }
+    };
     void import('../book/stage').then(async ({ PaperBook }) => {
       if (dead) return;
       instance = new PaperBook(host, calm());
       instance.onReady = () => { if (!dead) setDrawn('live'); };
+      instance.onFailure = fallback;
       instance.onFrame = pose => { lay(pose); if (pose.progress < .02) placeTags(instance!, tags.current); };
       book.current = instance; measure(); await instance.start();
-    }).catch(() => { instance?.dispose(); book.current = null; if (!dead) { setDrawn('still'); measure(); } });
+    }).catch(fallback);
     const lost = (event: Event) => { event.preventDefault(); if (!dead) setDrawn('still'); };
-    const found = () => { if (!dead) setDrawn('live'); };
+    const found = () => { if (!dead && instance) setDrawn('live'); };
     host.addEventListener('webglcontextlost', lost); host.addEventListener('webglcontextrestored', found);
     return () => { dead = true; host.removeEventListener('webglcontextlost', lost); host.removeEventListener('webglcontextrestored', found); instance?.dispose(); book.current = null; };
   }, [wanted]);

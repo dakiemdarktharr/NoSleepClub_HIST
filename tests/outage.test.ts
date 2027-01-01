@@ -85,10 +85,10 @@ describe('a request read from the network', () => {
 describe('a clip saved while the connection breaks', () => {
   const video = new Blob([new Uint8Array(CHUNK_SIZE * 3)], { type: 'video/webm' });
   const feature = { t: 0, embedding: [1, ...Array(383).fill(0)], points: [], descriptors: '', width: 320, height: 240, sharpness: 100, brightness: 120 };
-  const save = (room: Room) => saveFootage(room, video, [feature], { label: 'Desk', background: false, kind: 'reference', duration: 5, cover: 'data:image/jpeg;base64,AAAA' }, () => {});
+  const save = (room: Room, recording = video) => saveFootage(room, recording, [feature], { label: 'Desk', background: false, kind: 'reference', duration: 5, cover: 'data:image/jpeg;base64,AAAA' }, () => {});
   // The browser's fetch, answered by the real server code. `cut` decides what the network loses.
   let cut: (action: string) => 'request' | 'reply' | undefined;
-  const clips = async (room: Room, key = room.readKey) => (await send(rpc, { action: 'workspace.get', roomId: room.id, key })).body.footages as { status: string }[];
+  const clips = async (room: Room, key = room.readKey) => (await send(rpc, { action: 'workspace.get', roomId: room.id, key })).body.footages as { id: string; status: string }[];
   let room: Room;
   beforeEach(async () => {
     cut = () => undefined; room = (await send(rpc, { action: 'workspace.create' })).body;
@@ -111,6 +111,64 @@ describe('a clip saved while the connection breaks', () => {
     let done = false; cut = action => { if (done) return 'request'; if (action === 'footage.complete') { done = true; return 'reply'; } };
     await expect(save(room)).rejects.toThrow('Không kết nối được máy chủ.');
     cut = () => undefined; await save(room);
+    expect(await clips(room)).toHaveLength(1);
+  });
+  it('preserves a completed clip and retries its ID at the hourly creation limit', async () => {
+    const auth = { roomId: room.id, key: room.writeKey };
+    for (let i = 0; i < 29; i++) {
+      const created = await send(rpc, { ...auth, action: 'footage.create', data: {
+        label: 'Quota', kind: 'reference', background: false, size: 1, chunks: 1, frameCount: 0,
+        cover: 'data:image/jpeg;base64,AAAA', mime: 'video/webm', duration: 5, model: MODEL,
+      } });
+      expect(created.status).toBe(200);
+      expect((await send(rpc, { ...auth, action: 'footage.delete', footageId: created.body.id })).status).toBe(200);
+    }
+    let done = false;
+    cut = action => done ? 'request' : action === 'footage.complete' ? (done = true, 'reply') : undefined;
+    await expect(save(room)).rejects.toThrow();
+    const [original] = await clips(room);
+    expect(original.status).toBe('ready');
+    cut = () => undefined;
+    await expect.soft(save(room)).resolves.toBe(original.id);
+    expect(await clips(room)).toEqual([original]);
+  }, 15000);
+  it('never cleans up a finished upload, even if only its acknowledgement is lost', async () => {
+    cut = action => action === 'footage.complete' ? 'reply' : undefined;
+    await expect(save(room)).rejects.toThrow();
+    expect(await clips(room)).toHaveLength(1);
+    const [original] = await clips(room);
+    await expect(save(room)).rejects.toThrow();
+    cut = () => undefined;
+    expect(await save(room)).toBe(original.id);
+    expect(await clips(room)).toEqual([original]);
+  });
+  it('keeps a different recording saved after a lost reply, even with identical metadata', async () => {
+    let done = false;
+    cut = action => done ? 'request' : action === 'footage.complete' ? (done = true, 'reply') : undefined;
+    await expect(save(room)).rejects.toThrow();
+    const [original] = await clips(room);
+    cut = () => undefined;
+    const other = await save(room, new Blob([video], { type: video.type }));
+    expect((await clips(room)).map(item => item.id).sort()).toEqual([original.id, other].sort());
+  });
+  it('resumes a pending final request without starting a duplicate upload', async () => {
+    let done = false;
+    cut = action => done || action === 'footage.complete' ? (done = true, 'request') : undefined;
+    await expect(save(room)).rejects.toThrow();
+    const [pending] = await clips(room, room.writeKey);
+    expect(pending.status).toBe('pending');
+    cut = () => undefined;
+    expect(await save(room)).toBe(pending.id);
+    expect(await clips(room)).toHaveLength(1);
+  });
+  it('starts a fresh upload if the unfinished clip has already been removed', async () => {
+    let done = false;
+    cut = action => done || action === 'footage.complete' ? (done = true, 'request') : undefined;
+    await expect(save(room)).rejects.toThrow();
+    const [pending] = await clips(room, room.writeKey);
+    await send(rpc, { action: 'footage.delete', footageId: pending.id, roomId: room.id, key: room.writeKey });
+    cut = () => undefined;
+    expect(await save(room)).not.toBe(pending.id);
     expect(await clips(room)).toHaveLength(1);
   });
   it('stays closed to another room', async () => {
