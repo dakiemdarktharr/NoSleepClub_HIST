@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { MODEL, CLASSIFIER_VERSION, MAX_FRAMES, MAX_VIDEO_BYTES } from '../src/shared.js';
+import { MODEL, CLASSIFIER_VERSION, MAX_COVER_LENGTH, MAX_FRAMES, MAX_VIDEO_BYTES } from '../src/shared.js';
 export const idSchema = z.uuid();
 export const keySchema = z.string().regex(/^[a-f0-9]{64}$/);
 export const featureSchema = z.object({
@@ -21,7 +21,7 @@ export const createFootageSchema = z.object({
   background: z.boolean(), kind: z.enum(['reference', 'validation']),
   duration: z.number().finite().min(0).max(86400), size: z.number().int().positive().max(MAX_VIDEO_BYTES),
   chunks: z.number().int().min(1).max(96), mime: z.enum(['video/webm', 'video/mp4']),
-  cover: z.string().max(60000).regex(/^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/),
+  cover: z.string().max(MAX_COVER_LENGTH).regex(/^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/),
   model: z.literal(MODEL), frameCount: z.number().int().min(0).max(MAX_FRAMES),
 });
 export const framesSchema = z.object({ offset: z.number().int().min(0).max(MAX_FRAMES - 1), frames: z.array(featureSchema).min(1).max(6) });

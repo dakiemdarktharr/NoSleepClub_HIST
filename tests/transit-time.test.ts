@@ -64,6 +64,26 @@ describe('estimated transit time, not distance preference', () => {
     const e=point('E',106.72), stops=[a,b,c,d,e];
     expect(new TransitPlanner(network(stops,stops.slice(0,-1).map((s,i)=>line('L'+i,[s,stops[i+1]])))).find(a,e)).toBeNull();
   });
+  it('starts a loop at its first pass even when the closing vertex is closer', () => {
+    const corner = point('corner', b.lon, 10.83), stops = [a, b, corner];
+    const loop = line('X', [...stops, a], 30, 5);
+    const ride = () => new TransitPlanner(network(stops, [loop])).find(b, corner)!.legs[0];
+    const exact = ride();
+    loop.shape[0][0] += .00001;
+    const shifted = ride();
+    expect.soft(shifted.meters).toBeCloseTo(distance(b, corner), 1);
+    expect.soft(Math.abs(shifted.seconds - exact.seconds)).toBeLessThan(1);
+    const planner = new TransitPlanner(network(stops, [loop, line('Y', [b, corner], 12, 5)]));
+    expect(planner.find(b, corner)!.legs[0].line?.code).toBe('X');
+  });
+  it('matches both passes at an intermediate stop when the second is closer', () => {
+    const start = point('start', 106.57, 10.79), corner = point('corner', b.lon, 10.83);
+    const end = point('end', 106.55, 10.84);
+    const stops = [start, a, b, corner, end], loop = line('loop', [start, a, b, corner, a, end]);
+    loop.shape[1][0] += .00001;
+    const ride = new TransitPlanner(network(stops, [loop])).find(b, corner)!.legs[0];
+    expect(ride.meters).toBeCloseTo(distance(b, corner), 1);
+  });
   it('retains ordered geometry through a loop with a repeated stop', () => {
     const loop=line('loop',[a,b,a,c],40,10);
     const result=new TransitPlanner(network([a,b,c],[loop])).find(b,c)!;

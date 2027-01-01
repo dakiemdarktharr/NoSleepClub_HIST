@@ -53,6 +53,37 @@ const moved = page => page.waitForFunction(() => document.querySelector('#map-or
 const desk = { reducedMotion: 'reduce', viewport: { width: 1280, height: 800 }, isMobile: false, hasTouch: false };
 // Three at a time: they all draw on the processor.
 const steps = [
+  () => step('changing language keeps the selected route coordinates despite a matching landmark ID', async page => {
+    const place = { id: 'W39598493', name: 'Alternate', lat: 10.7771, lon: 106.6954 }, requests = [];
+    await page.route('**/api/rpc', route => {
+      const data = route.request().postDataJSON();
+      if (data.action === 'maps.search') return route.fulfill({ json: { places: [place] } });
+      if (data.action === 'maps.route') requests.push([data.destination.lat, data.destination.lon]);
+      return route.fallback();
+    });
+    await type(page, 'origin', '10.7798, 106.6999'); await type(page, 'destination', 'Alternate');
+    await page.locator('.place-results button').click(); await submit(page).click(); await page.locator('.route-sheet').waitFor();
+    await page.locator('.language-select').selectOption('vi'); await page.locator('.transport-tabs button').nth(1).click();
+    await page.locator('.route-sheet').waitFor();
+    assert.deepEqual(requests, [[place.lat, place.lon], [place.lat, place.lon]], 'coordinates ' + JSON.stringify(requests));
+  }, desk),
+  () => step('cancelling tour directions leaves the selected route untouched', async (page, net) => {
+    await ends(page); await submit(page).click(); await page.locator('.route-sheet').waitFor();
+    await page.locator('.main-nav a').first().click(); await page.waitForFunction(() => location.pathname === '/');
+    await page.locator('.tags button').nth(1).click(); await page.waitForFunction(() => location.pathname === '/walk/cathedral');
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    await page.evaluate(() => {
+      document.querySelectorAll('.leaflet')[1].querySelector('.look-actions button').click();
+      if (getComputedStyle(document.querySelector('.fold-screen')).visibility !== 'visible') throw new Error('Transition did not start');
+      setTimeout(() => document.querySelector('.main-nav a').click(), 120);
+    });
+    await page.waitForTimeout(1600); assert.equal(new URL(page.url()).pathname, '/walk/cathedral');
+    await page.locator('.main-nav a[href="/map"]').click(); await page.locator('.route-sheet').waitFor();
+    assert.equal(net.asked('maps.route'), 1, 'routes requested ' + net.asked('maps.route'));
+    await page.locator('.collapsed-route button').click();
+    assert.equal(await page.locator('#map-origin').inputValue(), '10.7798, 106.6999');
+    assert.equal(await page.locator('#map-destination').inputValue(), '10.7770, 106.6953');
+  }, desk),
   () => step('a failed destination search clears unrelated origin results', async page => {
     await page.locator('#map-destination').fill('Bravo');
     await type(page, 'origin', 'Ben Thanh'); await page.locator('.place-results button').waitFor();

@@ -3,6 +3,7 @@ export const MAX_FRAMES = 80;
 export const CLASSIFIER_VERSION = 'fewshot-dinov2-v3';
 export const CAPTURE_SECONDS = 5;
 export const CHUNK_SIZE = 256 * 1024;
+export const MAX_COVER_LENGTH = 60000;
 export const MAX_VIDEO_BYTES = 24 * 1024 * 1024;
 export type Mode = 'user' | 'dev';
 export interface Room { id: string; readKey: string; writeKey?: string }

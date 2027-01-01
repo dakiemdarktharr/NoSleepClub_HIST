@@ -53,7 +53,7 @@ export default function MapsPanel({ tourRequest }: { tourRequest?: TourRouteRequ
   function displayPlace(point:Place):Place {
     const preset=LANDMARKS.find(item=>item.id===point.id);
     const pinned = point.id.startsWith('pin:') ? Object.values(points.current).find(value => value?.id === point.id) : null;
-    return preset ? landmarkPlace(preset, locale) : pinned || (point.id==='current'?{...point,name:t('myLocation')}:point);
+    return preset ? { ...point, name: landmarkPlace(preset, locale).name } : pinned || (point.id==='current'?{...point,name:t('myLocation')}:point);
   }
   useEffect(()=>{
     if(origin){const next=displayPlace(origin);if(next.name!==origin.name){setOrigin(next);if(originText===origin.name)setOriginText(next.name);}}

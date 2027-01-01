@@ -130,25 +130,40 @@ export class TransitPlanner {
 }
 
 function lineGeometry(line: TransitLine, stops: Place[], lookup: Map<string, number>) {
-  const indices: number[] = [];
+  // Compare whole sequences of projections, not just the closest point at
+  // each stop. On a loop a later pass may be closer by a metre but skip
+  // several stops. A running minimum keeps the search linear per stop.
+  type Match = { position: number; cost: number; previous?: Match };
+  let previous: Match[] = [];
   for (const id of line.stops) {
-    // A stop can lie between shape vertices. Project onto the remaining segments
-    // in local coordinates and keep the fractional position in travel order.
     const point = stops[lookup.get(id)!], scale = Math.cos(point.lat * Math.PI / 180);
-    const start = indices.at(-1) || 0;
-    let winner = start, best = Infinity;
-    for (let i = Math.floor(start); i + 1 < line.shape.length; i++) {
+    const current: Match[] = [];
+    let earlier: Match | undefined;
+    for (let i = 0; i + 1 < line.shape.length; i++) {
       const [lat, lon] = line.shape[i], [nextLat, nextLon] = line.shape[i + 1];
       const dx = (nextLon - lon) * scale, dy = nextLat - lat;
       const x = (point.lon - lon) * scale, y = point.lat - lat;
       const lengthSquared = dx * dx + dy * dy;
       const fraction = lengthSquared ? (x * dx + y * dy) / lengthSquared : 0;
-      const along = Math.max(0, start - i, Math.min(1, fraction));
+      const along = Math.max(0, Math.min(1, fraction));
       const gap = (x - along * dx) ** 2 + (y - along * dy) ** 2;
-      if (gap < best) { best = gap; winner = i + along; }
+      const same = previous[i];
+      // Stops sharing a segment must still follow travel order.
+      const position = i + along;
+      const sameAlong = same ? Math.max(along, same.position - i) : along;
+      const sameCost = same ? same.cost + (x - sameAlong * dx) ** 2 + (y - sameAlong * dy) ** 2 : Infinity;
+      const cost = earlier ? earlier.cost + gap : Infinity;
+      if (!same) current.push({ position, cost: gap });
+      else if (sameCost < cost) current.push({ position: i + sameAlong, cost: sameCost, previous: same });
+      else current.push({ position, cost, previous: earlier });
+      if (same && (!earlier || same.cost < earlier.cost)) earlier = same;
     }
-    indices.push(winner);
+    previous = current;
   }
+  const indices = new Array<number>(line.stops.length).fill(0);
+  let match: Match | undefined;
+  for (const end of previous) if (!match || end.cost < match.cost) match = end;
+  for (let i = indices.length - 1; match; i--, match = match.previous) indices[i] = match.position;
   return line.stops.slice(0, -1).map((id, index) => {
     const from = stops[lookup.get(id)!], to = stops[lookup.get(line.stops[index + 1])!];
     const points = [coordinates(from), ...line.shape.slice(Math.ceil(indices[index]), Math.floor(indices[index + 1]) + 1), coordinates(to)];

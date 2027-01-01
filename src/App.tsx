@@ -4,7 +4,7 @@ import { canJoinRoom, confirmOfferedKey, deleteFootage, downloadFootage, loadCat
 import { predictionFreshness, quality, TemporalGate } from './recognition';
 import { currentModel, selectTrainingFrames, sourceIdsFor } from './fewshot';
 import { readModelCache, writeModelCache } from './model-cache';
-import { CAPTURE_SECONDS, MAX_VIDEO_BYTES, type CapturedFrame, type Feature, type Footage, type Mode, type Prediction, type Room, type TrainedClassifier } from './shared';
+import { CAPTURE_SECONDS, MAX_COVER_LENGTH, MAX_VIDEO_BYTES, type CapturedFrame, type Feature, type Footage, type Mode, type Prediction, type Room, type TrainedClassifier } from './shared';
 import Icon from './ui/Icon';
 import { LanguageChoices, LanguageSelect, useLocale } from './i18n';
 import Modal from './ui/Modal';
@@ -194,9 +194,17 @@ export default function App() {
   }
   function coverImage() {
     snapshot();
-    const small = document.createElement('canvas'); small.width = 240; small.height = Math.round(canvas.current.height / canvas.current.width * 240);
-    small.getContext('2d')!.drawImage(canvas.current, 0, 0, small.width, small.height);
-    return small.toDataURL('image/jpeg', .7);
+    const small = document.createElement('canvas');
+    // The server counts the complete data URL. Shrink only the cover, always
+    // resampling the original snapshot rather than recompressing a JPEG.
+    const aspect = canvas.current.height / canvas.current.width;
+    for (let width = 240; width >= 1; width = Math.floor(width * .8)) {
+      small.width = width; small.height = Math.max(1, Math.round(aspect * width));
+      small.getContext('2d')!.drawImage(canvas.current, 0, 0, small.width, small.height);
+      const cover = small.toDataURL('image/jpeg', .7);
+      if (cover.startsWith('data:image/jpeg;base64,') && cover.length <= MAX_COVER_LENGTH) return cover;
+    }
+    throw new Error('Chờ camera hiện hình rồi thử lại.');
   }
   function stopCamera() {
     cameraGeneration.current++; generation.current++; recognizing.current = false;
@@ -210,11 +218,15 @@ export default function App() {
   }
   const lastStop = useRef(route.stop); if (view === 'walk') lastStop.current = route.stop;
   const locked = busy || recording || !!draft;
-  const changeView = useCallback((next: Route) => {
+  const changeView = useCallback((next: Route, directions?: TourRouteRequest) => {
     if (locked || libraryOpen && next.view === view) return;
     if (next.view === view) { if (waiting.current) void fold(() => go(next)); else go(next); return; } // Staying takes back a choice that is still on its way.
     if (next.view === 'maps' && !mapsVisited && !navigator.onLine) { setError(tourText(locale, 'offline')); return; }
-    setLibraryOpen(false); void fold(() => go(next));
+    setLibraryOpen(false);
+    void fold(() => {
+      if (directions) setTourRoute(directions);
+      go(next);
+    });
   }, [view, locked, libraryOpen, mapsVisited, locale, go, fold]);
   // The browser's Back button changes the view too, so everything a view needs hangs on the route itself.
   useEffect(() => {
@@ -248,8 +260,10 @@ export default function App() {
   function mapStop(site: TourSite | null) {
     if (!site) { changeView({ view: 'maps', stop: null }); return; }
     const index = TOUR_SITES.indexOf(site);
-    setTourRoute({ id: Date.now(), destination: tourPlace(site, tour.state.language), origin: index > 0 ? tourPlace(TOUR_SITES[index - 1], tour.state.language) : null });
-    changeView({ view: 'maps', stop: null });
+    changeView({ view: 'maps', stop: null }, {
+      id: Date.now(), destination: tourPlace(site, tour.state.language),
+      origin: index > 0 ? tourPlace(TOUR_SITES[index - 1], tour.state.language) : null,
+    });
   }
   function openMatchedSite() {
     if (!matchedSite) return;
@@ -282,7 +296,8 @@ export default function App() {
   async function ensureDeveloperRoom() {
     // The Back button may have brought somebody else's room back while a clip was being recorded or named.
     const own = roomNow.current?.writeKey ? roomNow.current : ownRoom();
-    if (own && own === roomNow.current && !visited.current) return own;
+    // Sharing the room already open for teaching must not discard the guest camera.
+    if (own && own === roomNow.current) return own;
     const target = own || await rpc<Room>('workspace.create');
     if (target !== roomNow.current) { openRoom(target); if (!own) setRoomState('ready'); }
     visited.current = null; setUseRoom(true); rememberRoom(target);
@@ -544,7 +559,7 @@ export default function App() {
       {!room && <form className="join-form" onSubmit={join}><label htmlFor="join-link">{t('roomLink')}</label><div className="input-action"><input id="join-link" type="url" onInvalid={event=>event.currentTarget.setCustomValidity(t('validRoomLink'))} value={joinLink} onChange={event => {event.currentTarget.setCustomValidity('');setJoinLink(event.target.value);}} placeholder={t('pasteLink')} required/><button type="submit" aria-label={t('openRoom')}><Icon name="chevron"/></button></div></form>}
       {room && roomState !== 'ready' && (mode === 'dev' || useRoom) && <div className="empty-library">{roomNotice}</div>}
       {!footages.length && (!room || roomState === 'ready') && (mode === 'dev' || useRoom) && <div className="empty-library"><h3>{t('noPlaces')}</h3><p>{mode === 'dev' ? t('noPlacesDev') : t('noPlacesUser')}</p></div>}
-      {(mode === 'dev' || useRoom) && <div className="footage-list">{footages.map(item => <article className="footage" key={item.id}><img src={item.cover} alt={t('coverAlt', {name: item.label})}/><div className="footage-copy"><h3>{item.label}</h3><p>{seconds(item.duration)} / {t('frames', {n: item.frameCount})}</p><small>{item.status === 'pending' ? t('pendingUpload') : item.kind === 'validation' ? t('validation') : item.background ? t('background') : t('reference')}</small>{mode === 'dev' && <div className="footage-actions">{item.status === 'ready' && <button disabled={busy} onClick={() => void download(item)}>{t('downloadVideo')}</button>}{room?.writeKey && <button disabled={busy} onClick={() => void removeFootage(item)}>{t('delete')}</button>}</div>}</div></article>)}</div>}
+      {(mode === 'dev' || useRoom) && <div className="footage-list">{footages.map(item => <article className="footage" key={item.id}><img src={item.cover} alt={t('coverAlt', {name: item.label})}/><div className="footage-copy"><h3>{item.label}</h3><p>{seconds(item.duration)} / {t('frames', {n: item.frameCount})}</p><small>{item.status === 'pending' ? t('pendingUpload') : item.kind === 'validation' ? t('validation') : item.background ? t('background') : t('reference')}</small>{(mode === 'dev' || (room && !room.writeKey && item.status === 'ready')) && <div className="footage-actions">{item.status === 'ready' && <button disabled={busy} onClick={() => void download(item)}>{t('downloadVideo')}</button>}{room?.writeKey && <button disabled={busy} onClick={() => void removeFootage(item)}>{t('delete')}</button>}</div>}</div></article>)}</div>}
       {mode === 'user' && room && useRoom && <button className="wide" disabled={busy} onClick={() => { setBusy(true); startRecognition(true).catch(fail).finally(() => setBusy(false)); }}>{t('refreshReferences')}</button>}
       {mode === 'dev' && <details className="advanced-tools"><summary>{t('trainTest')}</summary><p>{t('trainTestHint')}</p><button className="wide" disabled={busy || !referenceClips.some(item => item.frameCount > 0)} onClick={() => void trainSaved()}>{t('retrain')}</button><button className="wide" disabled={busy || !readyClips.some(item => item.kind === 'validation')} onClick={() => void evaluate()}>{t('evaluate')}</button>{report?.clips === evaluationClips && <p className="evaluation-report">{m(report.text)}</p>}<p>{t('lastCapture', {clear: sampleCount, skipped})}</p></details>}
       {(busy || mode === 'dev') && status && <p className="drawer-status" role="status">{m(status)}</p>}

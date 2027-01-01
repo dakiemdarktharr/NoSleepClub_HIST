@@ -8,7 +8,7 @@ import { dispatch } from '../server/rpc.js';
 import { memoryDb } from '../tests/memory-db.js';
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const base = process.env.AUDIT_URL || 'http://127.0.0.1:4173', db = memoryDb(), checks: string[] = [], failures: string[] = [], errors: string[] = [];
-type Options = { slowTraining?: number; modelRefused?: boolean; storageBlocked?: boolean; workerGone?: boolean };
+type Options = { portrait?: boolean; slowTraining?: number; modelRefused?: boolean; storageBlocked?: boolean; workerGone?: boolean };
 const worker = ({ slowTraining = 20, modelRefused = false }: Options) => `let clips = 0; self.onmessage = ({ data: { id, action, model, sourceIds, t } }) => { if (action === 'restore') clips = model.sourceIds.length;
   const result = action === 'evaluate' ? { label: 'Word' } : action === 'predict' ? { label: 'model of ' + clips, reason: '', similarity: .9, inliers: 40, immediate: true, latencyMs: 5 } : action === 'extract' ? { feature: { t, embedding: Array.from({ length: 384 }, (_, i) => i ? 0 : 1), points: [], descriptors: '', width: 288, height: 512, sharpness: 99, brightness: 99 } }
     : action === 'train' ? { version: 'fewshot-dinov2-v3', featureModel: 'dinov2-small-q8-orb-v1', sourceIds, trainedAt: '2027-01-01T00:00:00Z', classes: [], supports: [] } : true;
@@ -25,7 +25,7 @@ async function makeRoom(...labels: string[]) {
   return room as { id: string; readKey: string; writeKey: string };
 }
 const browser = await chromium.launch({ headless: true, args: ['--enable-unsafe-swiftshader'], ...(process.env.CHROMIUM_EXECUTABLE ? { executablePath: process.env.CHROMIUM_EXECUTABLE } : {}) });
-type Net = { afterList?: () => Promise<void>; calls: string[]; down: boolean; slow: number };
+type Net = { coverSize?: number; created?: boolean; afterList?: () => Promise<void>; calls: string[]; down: boolean; slow: number };
 async function step(name: string, stored: object | null, run: (page: any, net: Net, context: any) => Promise<void>, options: Options = {}) {
   const context = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, reducedMotion: 'reduce', serviceWorkers: 'block' }), net: Net = { calls: [], down: false, slow: 0 };
   await context.route((url: URL) => url.origin !== new URL(base).origin, (route: any) => route.abort());
@@ -33,22 +33,37 @@ async function step(name: string, stored: object | null, run: (page: any, net: N
   await context.route('**/api/rpc', async (route: any) => {
     const body = JSON.parse(route.request().postData()); net.calls.push(body.action); if (net.down) return route.abort('connectionfailed');
     if (net.slow && body.action === 'workspace.get') await new Promise(resolve => setTimeout(resolve, net.slow));
+    if (body.action === 'footage.create') net.coverSize = body.data.cover.length;
     try {
       const json = await dispatch(db, request('203.0.113.8'), body);
+      if (body.action === 'footage.create') net.created = true;
       if (body.action === 'workspace.get') await net.afterList?.();
       await route.fulfill({ json });
     } catch (error: any) { await route.fulfill({ status: error.code || 500, json: { error: error.message } }).catch(() => {}); }
   });
   await context.addInitScript('globalThis.__name = value => value'); // tsx names inner functions with a helper the page does not have
-  await context.addInitScript(({ room, storageBlocked }: any) => {
+  await context.addInitScript(({ room, storageBlocked, portrait }: any) => {
     if (location.protocol === 'about:') return;
     if (storageBlocked) for (const name of ['localStorage', 'indexedDB']) Object.defineProperty(window, name, { get() { throw new DOMException('Access is denied for this document.', 'SecurityError'); } });
     else if (room && !localStorage.length) { localStorage.setItem('nosleepclub-hist-room-v1:' + room.id, JSON.stringify(room)); localStorage.setItem('nosleepclub-hist-room-v1', room.id); }
     Object.defineProperty(navigator.mediaDevices, 'getUserMedia', { value: async () => {
-      const canvas = document.createElement('canvas'), context = canvas.getContext('2d')!; canvas.width = 640; canvas.height = 480; const stream = canvas.captureStream(12);
+      const canvas = document.createElement('canvas'), context = canvas.getContext('2d')!; canvas.width = portrait ? 240 : 640; canvas.height = portrait ? 512 : 480; const stream = canvas.captureStream(12);
+      if (portrait) {
+        const pixels = context.createImageData(canvas.width, canvas.height);
+        let seed = 42;
+        for (let i = 0; i < pixels.data.length; i++) {
+          seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+          pixels.data[i] = i % 4 === 3 ? 255 : seed >>> 24;
+        }
+        const draw = () => {
+          if (stream.getVideoTracks()[0].readyState === 'ended') return;
+          context.putImageData(pixels, 0, 0); setTimeout(draw, 80);
+        };
+        draw(); return stream;
+      }
       const draw = () => { if (stream.getVideoTracks()[0].readyState === 'ended') return; for (let x = 0; x < 640; x += 16) for (let y = 0; y < 480; y += 16) { context.fillStyle = Math.random() > .5 ? '#eee' : '#222'; context.fillRect(x, y, 16, 16); } setTimeout(draw, 60); }; draw(); return stream;
     } });
-  }, { room: stored, storageBlocked: !!options.storageBlocked });
+  }, { room: stored, portrait: options.portrait, storageBlocked: !!options.storageBlocked });
   context.setDefaultTimeout(8000); const page = await context.newPage(); page.on('pageerror', (error: Error) => errors.push(error.message));
   try { await run(page, net, context); checks.push(name); } catch (error) { process.exitCode = 1; failures.push(name + ': ' + (error as Error).message.split('\n').slice(0, 3).join(' ')); }
   finally { await context.close(); }
@@ -70,7 +85,58 @@ async function evaluateClips(page: any) {
   await page.locator('.advanced-tools button').last().click();
   await page.locator('.evaluation-report').waitFor();
 }
+const portraitRoom = await makeRoom(), shared = await makeRoom('Guest clip');
+const clip = await db.collection('footages').findOne({ roomId: shared.id });
+await db.collection('chunks').insertOne({ footageId: clip!.footageId, n: 0, data: Buffer.alloc(10) });
 const steps = [
+  () => step('a detailed portrait cover fits the upload contract and saves', portraitRoom, async (page, net) => {
+    await page.goto(base + '/teach'); await page.locator('.camera-start').click();
+    await page.locator('.capture-button').click(); await page.locator('#place-name').fill('Portrait', { timeout: 18000 });
+    await page.locator('.draft-form .primary').click();
+    await page.waitForFunction(() => !document.querySelector('#place-name') || document.querySelector('[role=dialog] .warning'));
+    assert.ok(net.coverSize && net.coverSize <= 60000 && net.created, 'cover length ' + net.coverSize + ', created ' + !!net.created);
+    await menu(page); await places(page, 'Portrait');
+    assert.ok(net.calls.includes('footage.complete'));
+  }, { portrait: true }),
+  () => step('Back after sharing my QR restores the guest camera', own, async page => {
+    await page.goto(link(two)); await page.locator('.camera-start-page p', { hasText: '2' }).waitFor();
+    await teach(page); await menu(page); await places(page, 'My clip');
+    await page.locator('[role=dialog] button.wide').first().click(); await page.locator('.qr-image').waitFor();
+    assert.ok((await page.locator('[role=dialog] input[readonly]').inputValue()).includes(own.id));
+    await close(page); await page.goBack(); await page.waitForFunction(() => location.pathname === '/camera');
+    assert.equal(new URL(page.url()).searchParams.get('room'), two.id);
+    await page.locator('.camera-start').click(); await page.locator('.recognition-result strong', { hasText: 'model of' }).waitFor();
+    const model = await page.locator('.recognition-result strong').innerText();
+    assert.equal(model, 'model of 2', 'restored ' + model);
+  }),
+  () => step('a guest can download the shared recording even with a separate writable room', own, async (page, net) => {
+    await page.goto(link(shared)); await menu(page); await places(page, 'Guest clip');
+    assert.equal(await page.locator('.footage-actions button', { hasText: 'Delete' }).count(), 0);
+    const button = page.locator('.footage-actions button', { hasText: 'Download video' });
+    assert.equal(await button.count(), 1);
+    const [file] = await Promise.all([page.waitForEvent('download'), button.click()]);
+    assert.equal(file.suggestedFilename(), 'Guest clip.webm');
+    assert.ok(net.calls.includes('media.get'));
+  }),
+  () => step('an active walk resumes at a selected stop without completing it', null, async page => {
+    await page.goto(base + '/'); await page.locator('.tags button').nth(2).click();
+    await page.waitForFunction(() => location.pathname === '/walk/palace');
+    await page.locator('.wordmark').click(); await page.locator('.cover-foot .primary').waitFor();
+    assert.equal(await page.locator('.cover-foot .primary').innerText(), 'Start walk');
+    await page.locator('.cover-foot .primary').click();
+    await page.waitForFunction(() => location.pathname === '/walk/post-office');
+    await page.locator('.wordmark').click(); await page.locator('.cover-foot .primary').waitFor();
+    await page.locator('.tags button').nth(2).click();
+    await page.waitForFunction(() => location.pathname === '/walk/palace');
+    await page.locator('.wordmark').click(); await page.locator('.cover-foot .primary').waitFor();
+    const action = await page.locator('.cover-foot .primary').innerText();
+    assert.equal(action, 'Continue walk', 'cover offers ' + action);
+    await page.reload(); await page.locator('.cover-foot .primary').click();
+    await page.waitForFunction(() => location.pathname.startsWith('/walk/'));
+    const resumed = new URL(page.url()).pathname;
+    assert.equal(resumed, '/walk/palace', 'resumed at ' + resumed);
+    assert.deepEqual(await page.evaluate(() => JSON.parse(localStorage.getItem('nep-pho-tour-v1')!).completed), []);
+  }),
   () => step('evaluation does not follow a guest into a new room', null, async page => {
     await page.goto(link(evaluated)); await teach(page); await evaluateClips(page);
     await page.locator('[role=dialog] button.wide').first().click(); await page.locator('.qr-image').waitFor();

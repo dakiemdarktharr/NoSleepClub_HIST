@@ -112,6 +112,15 @@ export default function Book({ state, dispatch, persisted, active, stop, scrolle
     (spread === 0 ? root.current!.querySelector<HTMLElement>('.cover-foot .primary') : spread === ENDS ? root.current!.querySelector<HTMLElement>('.last-face h2') : leaflets.current[spread - 1])?.focus({ preventScroll: true });
   }, [spread]);
 
+  useEffect(() => {
+    if (active && spread === 0) dispatch({ type: 'pause' });
+  }, [active, spread, dispatch]);
+  function selectStop(site: TourSite, index: number) {
+    // A preview before starting is not progress. During a walk, remember
+    // the stop explicitly chosen, not intermediate pages crossed by scrolling.
+    if (begun && !complete) dispatch({ type: 'open', siteId: site.id });
+    turnTo(index + 1);
+  }
   function begin() {
     const next = complete ? TOUR_SITES[0].id : state.current; dispatch({ type: 'open', siteId: next }); turnTo(spreadOf(next));
   }
@@ -127,13 +136,13 @@ export default function Book({ state, dispatch, persisted, active, stop, scrolle
     <div className="stage" ref={stage}>
       <header className="face cover" {...face(0)}>{still(0)}
         <h1><span>{t('titleLead')}</span> <span>{t('city')}</span></h1>
-        <ol className="tags">{TOUR_SITES.map((site, i) => <li key={site.id}><button ref={node => { tags.current[i] = node; }} onClick={() => turnTo(i + 1)}><b>{state.completed.includes(site.id) ? <Icon name="check" size={16}/> : i + 1}</b><span lang={state.language}>{names[i]}</span></button></li>)}</ol>
+        <ol className="tags">{TOUR_SITES.map((site, i) => <li key={site.id}><button ref={node => { tags.current[i] = node; }} onClick={() => selectStop(site, i)}><b>{state.completed.includes(site.id) ? <Icon name="check" size={16}/> : i + 1}</b><span lang={state.language}>{names[i]}</span></button></li>)}</ol>
         <div className="cover-foot"><p>{text('pitch')}</p><button className="primary" onClick={begin}>{text(begun && !complete ? 'resume' : 'start')}</button><span className="walk-length">{text('length')}</span></div>
       </header>
       {TOUR_SITES.map((site, i) => <div className={`face stop-face stop-${site.id}`} key={site.id} {...face(i + 1)}>{still(i + 1)}<h2 id={'stop-' + site.id} lang={state.language}>{names[i]}</h2></div>)}
       <div className="face last-face" {...face(ENDS)}>{still(ENDS)}
         <h2 tabIndex={-1}>{complete ? text('summary') : text('left')}</h2>
-        <ul className="stop-list">{TOUR_SITES.map((site, i) => { const done = state.completed.includes(site.id); return <li key={site.id}><button aria-label={`${names[i]}. ${text(done ? 'completed' : 'remaining')}`} onClick={() => turnTo(i + 1)}><b>{done ? <Icon name="check" size={16}/> : i + 1}</b><span lang={state.language}>{names[i]}</span></button></li>; })}</ul>
+        <ul className="stop-list">{TOUR_SITES.map((site, i) => { const done = state.completed.includes(site.id); return <li key={site.id}><button aria-label={`${names[i]}. ${text(done ? 'completed' : 'remaining')}`} onClick={() => selectStop(site, i)}><b>{done ? <Icon name="check" size={16}/> : i + 1}</b><span lang={state.language}>{names[i]}</span></button></li>; })}</ul>
         <div className="last-foot">
           <div className="last-actions"><button className="primary" onClick={() => onMap(null)}><Icon name="map" size={20}/><span>{text('openMap')}</span></button><button onClick={onShare}><Icon name="qr" size={20}/><span>{text('share')}</span></button>{state.completed.length > 0 && <button onClick={() => setRestart(true)}><span>{text('restart')}</span></button>}</div>
           <p role="status">{text(persisted ? 'saved' : 'notSaved')}</p>
