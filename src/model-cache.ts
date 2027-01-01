@@ -15,9 +15,10 @@ export async function readModelCache(roomId: string): Promise<TrainedClassifier 
     });
   } catch { return null; }
 }
-export async function writeModelCache(roomId: string, model: TrainedClassifier) {
+export async function writeModelCache(roomId: string, model: TrainedClassifier, current = () => true) {
   try {
     const db = await openCache();
+    if (!current()) { db.close(); return; }
     await new Promise<void>((resolve, reject) => {
       const tx = db.transaction('models', 'readwrite'); tx.objectStore('models').put(model, roomId);
       tx.oncomplete = () => { db.close(); resolve(); }; tx.onerror = () => { db.close(); reject(tx.error); };

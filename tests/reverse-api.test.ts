@@ -32,6 +32,16 @@ describe('public reverse-geocoding RPC',()=>{
     vi.stubGlobal('fetch',vi.fn(async()=>new Response('{"error":"No path could be found for input"}',{status:400})));
     await expect(mapsAction(db,req,requests[2])).rejects.toMatchObject({code:503,message:expect.stringContaining('chọn lại điểm')});
   });
+  it.each(['', '??'])('does not serve or cache a leg without two points (%j)', async shape => {
+    const write = vi.fn();
+    const store = { collection: (name: string) => name === 'maps_cache'
+      ? { findOne: async () => null, updateOne: write } : db.collection(name) } as unknown as Db;
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({
+      trip: { summary: { length: 1, time: 60 }, legs: [{ shape, maneuvers: [] }] }
+    }))));
+    await expect.soft(mapsAction(store, req, requests[2])).rejects.toMatchObject({ code: 503, message: expect.stringContaining('bộ tìm đường') });
+    expect(write).not.toHaveBeenCalled();
+  });
   it('does not call a damaged route line a database outage',async()=>{
     vi.stubGlobal('fetch',vi.fn(async()=>new Response(JSON.stringify({trip:{summary:{length:1,time:60},legs:[{shape:'_p~i',maneuvers:[]}]}}))));
     await expect(mapsAction(db,req,requests[2])).rejects.toMatchObject({code:503,message:expect.stringContaining('bộ tìm đường')});

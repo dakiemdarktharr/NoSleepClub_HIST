@@ -5,6 +5,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { dispatch } from '../server/rpc.js';
+import { trainFewShot } from '../src/fewshot.js';
 import { memoryDb } from '../tests/memory-db.js';
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const base = process.env.AUDIT_URL || 'http://127.0.0.1:4173', db = memoryDb(), checks: string[] = [], failures: string[] = [], errors: string[] = [];
@@ -25,7 +26,7 @@ async function makeRoom(...labels: string[]) {
   return room as { id: string; readKey: string; writeKey: string };
 }
 const browser = await chromium.launch({ headless: true, args: ['--enable-unsafe-swiftshader'], ...(process.env.CHROMIUM_EXECUTABLE ? { executablePath: process.env.CHROMIUM_EXECUTABLE } : {}) });
-type Net = { coverSize?: number; created?: boolean; afterList?: () => Promise<void>; calls: string[]; down: boolean; slow: number };
+type Net = { delay?: (action: string) => Promise<void>; coverSize?: number; created?: boolean; afterList?: () => Promise<void>; calls: string[]; down: boolean; slow: number };
 async function step(name: string, stored: object | null, run: (page: any, net: Net, context: any) => Promise<void>, options: Options = {}) {
   const context = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, reducedMotion: 'reduce', serviceWorkers: 'block' }), net: Net = { calls: [], down: false, slow: 0 };
   await context.route((url: URL) => url.origin !== new URL(base).origin, (route: any) => route.abort());
@@ -38,6 +39,7 @@ async function step(name: string, stored: object | null, run: (page: any, net: N
       const json = await dispatch(db, request('203.0.113.8'), body);
       if (body.action === 'footage.create') net.created = true;
       if (body.action === 'workspace.get') await net.afterList?.();
+      await net.delay?.(body.action);
       await route.fulfill({ json });
     } catch (error: any) { await route.fulfill({ status: error.code || 500, json: { error: error.message } }).catch(() => {}); }
   });
@@ -88,7 +90,124 @@ async function evaluateClips(page: any) {
 const portraitRoom = await makeRoom(), shared = await makeRoom('Guest clip');
 const clip = await db.collection('footages').findOne({ roomId: shared.id });
 await db.collection('chunks').insertOne({ footageId: clip!.footageId, n: 0, data: Buffer.alloc(10) });
+// Hold a reply after the in-memory server has completed the action, without
+// blocking later requests from the same page.
+function holdReply(net: Net, action: string, reject = false) {
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  net.delay = async name => {
+    if (name !== action) return;
+    net.delay = undefined;
+    await held;
+    if (reject) throw Object.assign(new Error('Offline'), { code: 503 });
+  };
+  return async (page: any) => {
+    assert.equal(net.delay, undefined, action + ' was not held');
+    const reply = page.waitForResponse((response: any) => response.url().endsWith('/api/rpc') && response.request().postDataJSON().action === action);
+    release(); await (await reply).finished(); await page.waitForTimeout(450);
+  };
+}
+async function waitUntilHeld(page: any, net: Net) {
+  for (let i = 0; net.delay && i < 100; i++) await page.waitForTimeout(50);
+  assert.equal(net.delay, undefined, 'the simulated server did not capture the request');
+}
+async function publishModel(roomId: string) {
+  const clips = await db.collection('footages').find({ roomId }).toArray();
+  const modelArtifact = trainFewShot(clips.map((item, i) => ({
+    footageId: item.footageId, label: item.label, background: false, embedding: i ? [0, 1] : [1, 0],
+  })) as any, clips.map(item => item.footageId).sort());
+  await db.collection('workspaces').updateOne({ roomId }, { $set: { modelArtifact } });
+}
+const racing = await makeRoom('Keep', 'Remove'), failing = await makeRoom('Keep', 'Remove'), guest = await makeRoom('Guest');
+const changing = await makeRoom('Own');
 const steps = [
+  () => step('a teaching worker failure after Back does not interrupt the walk', null, async (page, _net, context) => {
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    await context.route(/vision\.worker/, async (route: any) => {
+      await held;
+      await route.fulfill({ status: 404, body: '' });
+    });
+    await page.goto(base + '/'); await teach(page);
+    const request = page.waitForRequest(/vision\.worker/);
+    await page.locator('.camera-start').click(); await request;
+    await page.goBack(); await page.locator('.cover-foot .primary').waitFor();
+    const failed = page.waitForEvent('console', (message: any) => message.text().includes('Vision worker initialization'));
+    release(); await failed; await page.waitForTimeout(200);
+    assert.equal(await page.locator('.error-toast').count(), 0);
+  }),
+  () => step('a late delete error stays in the room that requested it', changing, async (page, net) => {
+    await page.goto(link(guest)); await page.locator('.camera-start-page p', { hasText: '1' }).waitFor();
+    await teach(page); await menu(page); await places(page, 'Own');
+    const release = holdReply(net, 'footage.delete', true);
+    const sent = page.waitForRequest((request: any) => request.url().endsWith('/api/rpc') && request.postDataJSON().action === 'footage.delete');
+    await page.locator('.footage-actions button', { hasText: 'Delete' }).click(); await sent; await waitUntilHeld(page, net);
+    await page.goBack(); await page.locator('.camera-start-page p', { hasText: '1' }).waitFor();
+    await release(page);
+    assert.equal(await page.locator('.error-toast').count(), 0);
+    await menu(page); await places(page, 'Guest');
+  }),
+  () => step('a late list error after switching to public is ignored', null, async (page, net) => {
+    const release = holdReply(net, 'workspace.get', true);
+    await page.goto(link(guest)); await waitUntilHeld(page, net); await menu(page);
+    await page.locator('.tour-source-choice select').selectOption('public'); await close(page); await release(page);
+    assert.equal(await page.locator('.error-toast').count(), 0);
+  }),
+  ...[racing, failing].map(target => () => step('a newer model survives a late ' + (target === failing ? 'error' : 'model'), null, async (page, net) => {
+    await publishModel(target.id);
+    const release = holdReply(net, 'model.get', target === failing);
+    await page.goto(link(target)); await page.locator('.camera-start-page p', { hasText: '2' }).waitFor();
+    await waitUntilHeld(page, net);
+    await page.locator('.camera-start').click(); await page.locator('.recognition-result').waitFor(); await menu(page);
+    await db.collection('footages').deleteOne({ roomId: target.id, label: 'Remove' }); await publishModel(target.id);
+    await page.locator('[role=dialog] button.wide').last().click(); await places(page, 'Keep'); await close(page);
+    await result(page, 'model of 1'); await release(page);
+    const count = await page.evaluate((id: string) => new Promise(resolve => {
+      const open = indexedDB.open('hist-trained-models', 1);
+      open.onsuccess = () => {
+        const request = open.result.transaction('models').objectStore('models').get(id);
+        request.onsuccess = () => { open.result.close(); resolve(request.result.sourceIds.length); };
+      };
+    }), target.id);
+    const model = await page.locator('.recognition-result strong').allTextContents();
+    assert.deepEqual([count, model], [1, ['model of 1']], 'cache ' + count + ', camera ' + model);
+    await page.locator('.camera-actions button').last().click();
+    await page.locator('.camera-start-page p', { hasText: '1' }).waitFor();
+  })),
+  () => step('a late room failure does not interrupt the public camera', null, async (page, net) => {
+    const release = holdReply(net, 'model.get', true);
+    await page.goto(link(guest)); await page.locator('.camera-start-page p', { hasText: '1' }).waitFor();
+    await waitUntilHeld(page, net); await menu(page); await page.locator('.tour-source-choice select').selectOption('public'); await close(page);
+    await page.locator('.targets').waitFor(); await release(page);
+    assert.equal(await page.locator('.error-toast').count(), 0);
+  }),
+  () => step('Back after creating my first QR returns to the guest and keeps the new room writable', null, async (page, net) => {
+    await page.goto(link(guest)); await page.locator('.camera-start-page p', { hasText: '1' }).waitFor();
+    await teach(page); await menu(page); await page.locator('[role=dialog] button.wide').first().click();
+    await page.locator('.qr-image').waitFor();
+    const created = new URL(await page.locator('[role=dialog] input[readonly]').inputValue()).searchParams.get('room');
+    assert.ok(created && created !== guest.id);
+    await close(page); await page.goBack(); await page.waitForFunction(() => location.pathname === '/camera');
+    assert.equal(new URL(page.url()).searchParams.get('room'), guest.id);
+    await page.locator('.camera-start').click(); await page.locator('.recognition-result strong', { hasText: 'model of' }).waitFor();
+    const model = await page.locator('.recognition-result strong').innerText();
+    assert.equal(model, 'model of 1', 'restored ' + model);
+    await teach(page); await menu(page); await page.locator('[role=dialog] button.wide').first().click();
+    await page.locator('.qr-image').waitFor();
+    assert.equal(new URL(await page.locator('[role=dialog] input[readonly]').inputValue()).searchParams.get('room'), created);
+    assert.equal(net.calls.filter(name => name === 'workspace.create').length, 1);
+  }),
+  () => step('creating a QR that finishes after Back does not replace the current camera', null, async (page, net) => {
+    await page.goto(link(guest)); await page.locator('.camera-start-page p', { hasText: '1' }).waitFor();
+    await teach(page); await menu(page); const release = holdReply(net, 'workspace.create');
+    const response = page.waitForRequest((request: any) => request.url().endsWith('/api/rpc') && request.postDataJSON().action === 'workspace.create');
+    await page.locator('[role=dialog] button.wide').first().click(); await response; await waitUntilHeld(page, net);
+    await page.goBack(); await page.waitForFunction(() => location.pathname === '/camera');
+    await page.locator('.camera-start-page p', { hasText: '1' }).waitFor(); await release(page);
+    assert.equal(new URL(page.url()).searchParams.get('room'), guest.id);
+    assert.equal(await page.locator('[role=dialog]').count(), 0);
+    await menu(page); await places(page, 'Guest');
+  }),
   () => step('a detailed portrait cover fits the upload contract and saves', portraitRoom, async (page, net) => {
     await page.goto(base + '/teach'); await page.locator('.camera-start').click();
     await page.locator('.capture-button').click(); await page.locator('#place-name').fill('Portrait', { timeout: 18000 });
@@ -239,7 +358,10 @@ const steps = [
     await page.goto(link(friend)); await page.locator('.camera-start-page p', { hasText: '1' }).waitFor(); await teach(page);
     await page.locator('.camera-start').click(); await page.waitForTimeout(500); await page.locator('.capture-button').click(); await page.waitForTimeout(1500); await page.goBack();
     await page.locator('#place-name').fill('New clip'); await page.locator('.draft-form .primary').click(); await page.locator('#place-name').waitFor({ state: 'detached' });
-    assert.ok(!net.calls.includes('workspace.create'), 'a new room was made'); await page.goto(base + '/teach'); await menu(page); await places(page, 'New clip', 'Old clip');
+    assert.ok(!net.calls.includes('workspace.create'), 'a new room was made');
+    assert.equal(new URL(page.url()).searchParams.get('room'), friend.id, 'saving a draft switched the guest camera');
+    await menu(page); await places(page, 'Friend clip'); await close(page);
+    await page.goto(base + '/teach'); await menu(page); await places(page, 'New clip', 'Old clip');
   }),
   () => step('retraining the own room does not change the camera of the friend\'s room', two, async (page) => {
     await page.goto(link(friend)); await page.locator('.camera-start-page p', { hasText: '1' }).waitFor(); await teach(page); await menu(page); await page.locator('.footage').first().waitFor();

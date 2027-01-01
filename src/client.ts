@@ -67,8 +67,8 @@ const storedRoom = (id: string | null) => {
   try { const room = id && JSON.parse(localStorage.getItem(STORAGE + ':' + id) || 'null') as Room | null; return room && room.id === id ? room : null; }
   catch { return null; } // Blocked storage knows no rooms; the key in a link still works.
 };
-export function rememberRoom(room: Room) {
-  try { localStorage.setItem(STORAGE + ':' + room.id, JSON.stringify(room)); localStorage.setItem(STORAGE, room.id); if (room.writeKey) localStorage.setItem(OWN, room.id); }
+export function rememberRoom(room: Room, select = true) {
+  try { localStorage.setItem(STORAGE + ':' + room.id, JSON.stringify(room)); if (select) localStorage.setItem(STORAGE, room.id); if (room.writeKey) localStorage.setItem(OWN, room.id); }
   catch { /* The current session still works when persistent browser storage is unavailable. */ }
 }
 /** The room this device may write to, also after somebody else's room was opened on it. */
