@@ -87,13 +87,21 @@ export async function confirmOfferedKey(): Promise<Room | null> {
   catch (error) { if ((error as { status?: number }).status === 403) offered = null; return null; } // Unanswered is not refused: Retry asks again.
   offered = null; const room = { ...storedRoom(candidate.id), ...candidate }; rememberRoom(room); return room;
 }
+const roomIdPattern = /^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
+const viewKeyPattern = /^[a-f0-9]{64}$/;
+export function canJoinRoom(url: URL) {
+  const id = url.searchParams.get('room');
+  if (!id || !roomIdPattern.test(id)) return false;
+  const key = new URLSearchParams(url.hash.slice(1)).get('view');
+  return key === null ? !!storedRoom(id) : viewKeyPattern.test(key);
+}
 export function restoreRoom(): Room | null {
   try {
     const url = new URL(location.href), id = url.searchParams.get('room') || localStorage.getItem(STORAGE);
-    if (!id || !/^[a-f0-9-]{36}$/.test(id)) return null;
+    if (!id || !roomIdPattern.test(id)) return null;
     const previous = storedRoom(id);
     const key = new URLSearchParams(url.hash.slice(1)).get('view');
-    if (key && /^[a-f0-9]{64}$/.test(key)) {
+    if (key && viewKeyPattern.test(key)) {
       history.replaceState(null, '', '?room=' + id);
       if (previous && previous.readKey !== key) offered = { id, readKey: key };
       const room = previous || { id, readKey: key }; rememberRoom(room); return room;

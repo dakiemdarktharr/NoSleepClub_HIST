@@ -53,6 +53,20 @@ const moved = page => page.waitForFunction(() => document.querySelector('#map-or
 const desk = { reducedMotion: 'reduce', viewport: { width: 1280, height: 800 }, isMobile: false, hasTouch: false };
 // Three at a time: they all draw on the processor.
 const steps = [
+  () => step('a failed destination search clears unrelated origin results', async page => {
+    await page.locator('#map-destination').fill('Bravo');
+    await type(page, 'origin', 'Ben Thanh'); await page.locator('.place-results button').waitFor();
+    await page.route('**/api/rpc', route => route.fulfill({ status: 503, json: { error: 'Unavailable' } }));
+    await page.locator('.destination-controls button').last().click(); await page.locator('.map-error').waitFor();
+    assert.equal(await page.locator('.place-results button').count(), 0);
+  }, desk),
+  () => step('late position uses the current interface language', async page => {
+    await page.locator('.place-search-actions button').first().tap();
+    await page.waitForFunction(() => window.positions.length === 1);
+    await page.locator('.language-select').selectOption('vi');
+    await page.evaluate(() => window.positions[0]()); await page.waitForFunction(() => document.querySelector('#map-origin')?.value);
+    assert.equal(await page.locator('#map-origin').inputValue(), 'Vị trí của tôi');
+  }),
   () => step('the buildings stand on the backup tiles too', async page => {
     await page.waitForFunction(() => +document.querySelector('.map-canvas').dataset.modelsDrawn > 0, null, { timeout: 20000 }); await page.waitForTimeout(6000);
     await page.addStyleTag({ content: '.maps-panel>:not(.map-canvas,:has(.map-canvas)),.maplibregl-control-container,.map-canvas~*{display:none!important}' }); await page.waitForTimeout(300);

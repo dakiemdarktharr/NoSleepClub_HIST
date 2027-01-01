@@ -132,16 +132,26 @@ export class TransitPlanner {
 function lineGeometry(line: TransitLine, stops: Place[], lookup: Map<string, number>) {
   const indices: number[] = [];
   for (const id of line.stops) {
-    const point = stops[lookup.get(id)!]; let winner = indices.at(-1) || 0, best = Infinity;
-    for (let i = winner; i < line.shape.length; i++) {
-      const gap = distance(point, { lat: line.shape[i][0], lon: line.shape[i][1] });
-      if (gap < best) { best = gap; winner = i; }
+    // A stop can lie between shape vertices. Project onto the remaining segments
+    // in local coordinates and keep the fractional position in travel order.
+    const point = stops[lookup.get(id)!], scale = Math.cos(point.lat * Math.PI / 180);
+    const start = indices.at(-1) || 0;
+    let winner = start, best = Infinity;
+    for (let i = Math.floor(start); i + 1 < line.shape.length; i++) {
+      const [lat, lon] = line.shape[i], [nextLat, nextLon] = line.shape[i + 1];
+      const dx = (nextLon - lon) * scale, dy = nextLat - lat;
+      const x = (point.lon - lon) * scale, y = point.lat - lat;
+      const lengthSquared = dx * dx + dy * dy;
+      const fraction = lengthSquared ? (x * dx + y * dy) / lengthSquared : 0;
+      const along = Math.max(0, start - i, Math.min(1, fraction));
+      const gap = (x - along * dx) ** 2 + (y - along * dy) ** 2;
+      if (gap < best) { best = gap; winner = i + along; }
     }
     indices.push(winner);
   }
   return line.stops.slice(0, -1).map((id, index) => {
     const from = stops[lookup.get(id)!], to = stops[lookup.get(line.stops[index + 1])!];
-    const points = [coordinates(from), ...line.shape.slice(indices[index], indices[index + 1] + 1), coordinates(to)];
+    const points = [coordinates(from), ...line.shape.slice(Math.ceil(indices[index]), Math.floor(indices[index + 1]) + 1), coordinates(to)];
     const meters = points.slice(1).reduce((sum, point, i) => sum + distance({ lat: points[i][0], lon: points[i][1] }, { lat: point[0], lon: point[1] }), 0);
     return { points, meters };
   });

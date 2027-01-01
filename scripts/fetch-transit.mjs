@@ -25,8 +25,9 @@ if (process.argv.includes('--service-only')) {
     for (const line of data.lines.filter(line => line.id.startsWith(`b${routeId}-`))) {
       const variant = variants.find(v => line.id === `b${routeId}-${v.RouteVarId}`);
       // A new summary may omit values that the previous one supplied.
-      for (const key of ['runningMinutes', 'headwayMinutes', 'serviceHours', 'serviceDays']) delete line[key];
-      Object.assign(line, serviceTiming(rows, variant, routeId));
+      for (const key of ['runningMinutes', 'headwayMinutes', 'serviceHours', 'serviceDays', 'timingSource']) delete line[key];
+      // Keep the saved direction, but never borrow another direction's schedule.
+      if (variant) Object.assign(line, serviceTiming(rows, variant, routeId));
     }
   }
   const used = new Set(data.lines.flatMap(line => line.stops)); data.stops = data.stops.filter(stop => used.has(stop.id));

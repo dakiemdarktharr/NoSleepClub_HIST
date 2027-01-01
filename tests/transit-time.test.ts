@@ -12,6 +12,16 @@ const network = (stops: TransitStop[], lines: TransitLine[]): TransitNetwork => 
 const road = (from: Place, to: Place, seconds?: number, meters = distance(from, to)): RoadRoute => ({ meters, seconds: seconds ?? meters / 1.35, coordinates: [[from.lat, from.lon], [to.lat, to.lon]], instructions: [{ text: 'Walk to ' + to.name, meters, type: 1 }], provider: 'test fixture' });
 
 describe('estimated transit time, not distance preference', () => {
+  it('boards mid-segment without backtracking or choosing a slower direct line', () => {
+    const mid = point('mid', 106.62), stops = [a, mid, c], x = line('X', stops, 60);
+    x.shape = [[a.lat, a.lon], [c.lat, c.lon]];
+    const ride = new TransitPlanner(network(stops, [x])).find(mid, c)!.legs[0];
+    expect.soft(ride.coordinates.map(p => p[1])).not.toContain(a.lon);
+    expect.soft(ride.meters).toBeCloseTo(distance(mid, c), 1);
+    expect.soft(ride.seconds).toBeCloseTo(40 * 60, 2);
+    const planner = new TransitPlanner(network(stops, [x, line('Y', [mid, c], 42)]));
+    expect(planner.find(mid, c)!.legs[0].line?.code).toBe('X');
+  });
   it('cannot extend the final walk with a transfer to a stop where nobody boards', async () => {
     const stop = (id: string, meters: number) => point(id, meters / 111195, 0);
     const start = stop('A', 0), alight = stop('B', 5000), transfer = stop('C', 5200), end = stop('D', 6100), far = stop('E', 12500);

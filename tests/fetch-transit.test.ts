@@ -25,6 +25,23 @@ it('preserves the prior network when every route fails to load', async () => {
   } finally { rmSync(root, { recursive: true, force: true }); }
 }, 30000);
 
+it('keeps an unmatched direction untimed and refreshes the remaining directions offline', async () => {
+  const { root, file } = fixture();
+  try {
+    const missing = { id: 'b1-2', code: '01', stops: ['a', 'b'] };
+    writeFileSync(file, JSON.stringify({ sources: [], stops: [{ id: 'a' }, { id: 'b' }], lines: [
+      { ...missing, runningMinutes: 55, headwayMinutes: [2, 5], timingSource: 'old' },
+      { ...missing, id: 'b1-3', stops: ['b', 'a'] }
+    ] }));
+    writeFileSync(join(root, '.tmp/transit/_businfo_getvarsbyroute_1.json'), '[{"RouteVarId":3}]');
+    writeFileSync(join(root, '.tmp/transit/_businfo_gettimetablebyroute_1.json'), '[{"RouteVarId":3,"IsCurrent":true,"RunningTime":"34"}]');
+    await promisify(execFile)(process.execPath, ['--input-type=module', '-e', "globalThis.fetch = undefined; await import('./scripts/fetch-transit.mjs')", '--', '--service-only'], { cwd: root });
+    const { lines } = JSON.parse(readFileSync(file, 'utf8'));
+    expect(lines[0]).toEqual(missing);
+    expect(lines[1]).toMatchObject({ id: 'b1-3', runningMinutes: 34 });
+  } finally { rmSync(root, { recursive: true, force: true }); }
+}, 30000);
+
 it('drops withdrawn timings on a service-only refresh without losing the route', async () => {
   const { root, file } = fixture();
   try {

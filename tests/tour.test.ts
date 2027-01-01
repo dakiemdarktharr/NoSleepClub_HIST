@@ -13,6 +13,14 @@ describe('published walk state', () => {
     expect(state.phase).toBe('complete'); expect(state.completed).toEqual(TOUR_SITES.map(site => site.id));
     expect(parseTour(JSON.stringify(state))).toEqual(state);
   });
+  it('uses the interface default only until the reader chooses a guide language', () => {
+    const first = tourReducer(initialTour(), { type: 'interfaceLanguage', language: 'vi' });
+    expect(first.language).toBe('vi');
+    const manual = tourReducer(first, { type: 'language', language: 'en' });
+    const restored = parseTour(JSON.stringify(manual));
+    const restarted = tourReducer(restored, { type: 'restart' });
+    expect(tourReducer(restarted, { type: 'interfaceLanguage', language: 'vi' }).language).toBe('en');
+  });
   it('resumes at the next stop shown when the middle stop is completed first', () => {
     const middle = tourReducer(initialTour(), { type: 'open', siteId: 'cathedral' });
     const next = parseTour(JSON.stringify(tourReducer(middle, { type: 'completeStop' })));

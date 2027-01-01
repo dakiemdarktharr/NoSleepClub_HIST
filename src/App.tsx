@@ -1,6 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import QRCode from 'qrcode';
-import { confirmOfferedKey, deleteFootage, downloadFootage, loadCatalog, ownRoom, rememberRoom, restoreRoom, rpc, saveFootage, shareLink, Vision, VISION_OUTDATED } from './client';
+import { canJoinRoom, confirmOfferedKey, deleteFootage, downloadFootage, loadCatalog, ownRoom, rememberRoom, restoreRoom, rpc, saveFootage, shareLink, Vision, VISION_OUTDATED } from './client';
 import { predictionFreshness, quality, TemporalGate } from './recognition';
 import { currentModel, selectTrainingFrames, sourceIdsFor } from './fewshot';
 import { readModelCache, writeModelCache } from './model-cache';
@@ -65,7 +65,7 @@ export default function App() {
   const [linkCopied, setLinkCopied] = useState(false);
   const [qrImage, setQrImage] = useState('');
   const [joinLink, setJoinLink] = useState('');
-  const [report, setReport] = useState('');
+  const [report, setReport] = useState<{ clips: string; text: string } | null>(null);
   const [learnedCount, setLearnedCount] = useState(0);
   const [mapsVisited, setMapsVisited] = useState(view === 'maps');
   const [libraryOpen, setLibraryOpen] = useState(false);
@@ -98,6 +98,7 @@ export default function App() {
   const freshnessMs = useRef(2500);
   const link = qrTarget === 'tour' ? location.origin + '/?tour=' + TOUR_ID : shareLink(room);
   const readyClips = footages.filter(item => item.status === 'ready');
+  const evaluationClips = JSON.stringify([room?.id, ...readyClips.map(item => item.id).sort()]);
   const referenceClips = readyClips.filter(item => item.kind === 'reference');
   const labels = new Set(referenceClips.filter(item => !item.background).map(item => item.label.toLocaleLowerCase('vi')));
   const matchedSite = useRoom ? roomSite(prediction.label, footages) : prediction.label?.startsWith('tour:') ? siteById(prediction.label.slice(5)) : undefined;
@@ -105,7 +106,7 @@ export default function App() {
   const fail = (value: unknown) => { setError(value instanceof Error ? value.message : String(value)); };
   function openRoom(next: Room) {
     roomNow.current = next; activeModelRoom.current = next.id; preparation.current = null;
-    setRoom(next); setFootages([]); setRoomState('loading'); setLearnedCount(0);
+    setRoom(next); setReport(null); setFootages([]); setRoomState('loading'); setLearnedCount(0);
   }
   const latestList = useRef<{ target: Room; result: Promise<Footage[]> } | null>(null);
   async function refresh(target = roomNow.current): Promise<Footage[]> {
@@ -474,7 +475,7 @@ export default function App() {
           offset = page.next;
         }
       }
-      setReport(`${total} frame kiểm thử riêng: ${correct} đúng, ${wrong} nhầm, ${uncertain} chưa chắc. Cảnh lạ bị nhận nhầm: ${falseAccept}. Kết quả chỉ áp dụng cho bộ kiểm thử này; frame cùng một clip có tương quan.`);
+      setReport({ clips: evaluationClips, text: `${total} frame kiểm thử riêng: ${correct} đúng, ${wrong} nhầm, ${uncertain} chưa chắc. Cảnh lạ bị nhận nhầm: ${falseAccept}. Kết quả chỉ áp dụng cho bộ kiểm thử này; frame cùng một clip có tương quan.` });
       setStatus('Đã kiểm thử. Footage kiểm thử không được đưa vào mẫu tham chiếu.');
     } catch (error) { fail(error); } finally { setBusy(false); }
   }
@@ -490,7 +491,7 @@ export default function App() {
   }
   function join(event: React.FormEvent) {
     event.preventDefault();
-    try { const value = new URL(joinLink); if (value.origin !== location.origin || !value.searchParams.has('room')) throw new Error('Hãy dán link phòng được tạo bởi app này.'); location.assign(value.href); }
+    try { const value = new URL(joinLink); if (value.origin !== location.origin || !canJoinRoom(value)) throw new Error('Hãy dán link phòng được tạo bởi app này.'); location.assign(value.href); }
     catch (error) { fail(error); }
   }
 
@@ -512,7 +513,7 @@ export default function App() {
       <header className="app-header">
         <a className="wordmark brand-name" lang="vi" href="/" onClick={event => { if (event.metaKey || event.ctrlKey) return; event.preventDefault(); changeView({ view: 'walk', stop: null }); }}>{BRAND}</a>
         {mode === 'dev' ? <button className="leave-studio" aria-label={tourText(locale, 'leaveTeach')} disabled={locked} onClick={() => changeView({ view: 'walk', stop: null })}><Icon name="back" size={20}/><span>{tourText(locale, 'tour')}</span></button> : nav('main-nav')}
-        <div className="header-end"><LanguageSelect onChange={value => tour.dispatch({ type: 'language', language: value === 'vi' ? 'vi' : 'en' })}/><button className="menu-button" disabled={locked} aria-haspopup="dialog" onClick={() => setLibraryOpen(true)}><Icon name="menu" size={20}/><span>{mode === 'dev' ? t('library') : tourText(locale, 'menu')}</span></button></div>
+        <div className="header-end"><LanguageSelect onChange={value => tour.dispatch({ type: 'interfaceLanguage', language: value === 'vi' ? 'vi' : 'en' })}/><button className="menu-button" disabled={locked} aria-haspopup="dialog" onClick={() => setLibraryOpen(true)}><Icon name="menu" size={20}/><span>{mode === 'dev' ? t('library') : tourText(locale, 'menu')}</span></button></div>
       </header>
       <main>
         <section className="walk-view" hidden={view !== 'walk'}><Book state={tour.state} dispatch={tour.dispatch} persisted={tour.persisted} active={view === 'walk'} stop={route.stop} scrolled={!!route.scrolled} onStop={onStop} onMap={mapStop} onShare={shareWalk} onCamera={() => { sourceIsRoom.current = false; setUseRoom(false); changeView({ view: 'camera', stop: null }); }}/></section>
@@ -538,14 +539,14 @@ export default function App() {
     {libraryOpen && <Modal title={mode === 'dev' ? t('library') : tourText(locale, 'menu')} drawer onClose={() => setLibraryOpen(false)} locked={busy}>
       {mode === 'user' && <div className="menu-links"><button onClick={shareWalk}><Icon name="qr"/><span>{tourText(locale, 'share')}</span></button><button onClick={() => changeView({ view: 'studio', stop: null })}><Icon name="record"/><span>{tourText(locale, 'teach')}</span></button></div>}
       {mode === 'dev' ? <button className="wide" disabled={busy} onClick={() => void openQR()}><Icon name="qr"/><span>{t('roomQR')}</span></button> : <h3>{t('language')}</h3>}
-      {mode === 'user' && <LanguageChoices onChoose={value => tour.dispatch({ type: 'language', language: value === 'vi' ? 'vi' : 'en' })}/>}
+      {mode === 'user' && <LanguageChoices onChoose={value => tour.dispatch({ type: 'interfaceLanguage', language: value === 'vi' ? 'vi' : 'en' })}/>}
       {mode === 'user' && room && <label className="tour-source-choice"><span>{tourText(locale, 'cameraSet')}</span><select value={useRoom ? 'room' : 'public'} onChange={event => { stopCamera(); activeModelRoom.current = null; preparation.current = null; sourceIsRoom.current = event.target.value === 'room'; setUseRoom(sourceIsRoom.current); setLearnedCount(0); setStatus(''); if (sourceIsRoom.current) void refresh(room).catch(fail); }}><option value="public">{tourText(locale, 'publicSet')}</option><option value="room">{tourText(locale, 'roomSet')}</option></select></label>}
       {!room && <form className="join-form" onSubmit={join}><label htmlFor="join-link">{t('roomLink')}</label><div className="input-action"><input id="join-link" type="url" onInvalid={event=>event.currentTarget.setCustomValidity(t('validRoomLink'))} value={joinLink} onChange={event => {event.currentTarget.setCustomValidity('');setJoinLink(event.target.value);}} placeholder={t('pasteLink')} required/><button type="submit" aria-label={t('openRoom')}><Icon name="chevron"/></button></div></form>}
       {room && roomState !== 'ready' && (mode === 'dev' || useRoom) && <div className="empty-library">{roomNotice}</div>}
       {!footages.length && (!room || roomState === 'ready') && (mode === 'dev' || useRoom) && <div className="empty-library"><h3>{t('noPlaces')}</h3><p>{mode === 'dev' ? t('noPlacesDev') : t('noPlacesUser')}</p></div>}
       {(mode === 'dev' || useRoom) && <div className="footage-list">{footages.map(item => <article className="footage" key={item.id}><img src={item.cover} alt={t('coverAlt', {name: item.label})}/><div className="footage-copy"><h3>{item.label}</h3><p>{seconds(item.duration)} / {t('frames', {n: item.frameCount})}</p><small>{item.status === 'pending' ? t('pendingUpload') : item.kind === 'validation' ? t('validation') : item.background ? t('background') : t('reference')}</small>{mode === 'dev' && <div className="footage-actions">{item.status === 'ready' && <button disabled={busy} onClick={() => void download(item)}>{t('downloadVideo')}</button>}{room?.writeKey && <button disabled={busy} onClick={() => void removeFootage(item)}>{t('delete')}</button>}</div>}</div></article>)}</div>}
       {mode === 'user' && room && useRoom && <button className="wide" disabled={busy} onClick={() => { setBusy(true); startRecognition(true).catch(fail).finally(() => setBusy(false)); }}>{t('refreshReferences')}</button>}
-      {mode === 'dev' && <details className="advanced-tools"><summary>{t('trainTest')}</summary><p>{t('trainTestHint')}</p><button className="wide" disabled={busy || !referenceClips.some(item => item.frameCount > 0)} onClick={() => void trainSaved()}>{t('retrain')}</button><button className="wide" disabled={busy || !readyClips.some(item => item.kind === 'validation')} onClick={() => void evaluate()}>{t('evaluate')}</button>{report && <p className="evaluation-report">{m(report)}</p>}<p>{t('lastCapture', {clear: sampleCount, skipped})}</p></details>}
+      {mode === 'dev' && <details className="advanced-tools"><summary>{t('trainTest')}</summary><p>{t('trainTestHint')}</p><button className="wide" disabled={busy || !referenceClips.some(item => item.frameCount > 0)} onClick={() => void trainSaved()}>{t('retrain')}</button><button className="wide" disabled={busy || !readyClips.some(item => item.kind === 'validation')} onClick={() => void evaluate()}>{t('evaluate')}</button>{report?.clips === evaluationClips && <p className="evaluation-report">{m(report.text)}</p>}<p>{t('lastCapture', {clear: sampleCount, skipped})}</p></details>}
       {(busy || mode === 'dev') && status && <p className="drawer-status" role="status">{m(status)}</p>}
       {error && <p className="warning" role="alert">{m(error)}</p>}
       <a className="source-link" href="https://github.com/dakiemdarktharr/NoSleepClub_HIST" target="_blank" rel="noreferrer">{t('sourceCode')}</a>

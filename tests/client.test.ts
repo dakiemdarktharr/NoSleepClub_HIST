@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { confirmOfferedKey, deleteFootage, ownRoom, rememberRoom, restoreRoom, rpc } from '../src/client';
+import { confirmOfferedKey, deleteFootage, ownRoom, rememberRoom, canJoinRoom, restoreRoom, rpc } from '../src/client';
 afterEach(()=>{vi.unstubAllGlobals();vi.useRealTimers();});
 describe('RPC failure recovery',()=>{
   it('aborts stalled requests and returns the registered retryable message',async()=>{
@@ -28,6 +28,17 @@ describe('RPC failure recovery',()=>{
 describe('room links and keys',()=>{
   const A='00000000-0000-4000-8000-00000000000a',B='00000000-0000-4000-8000-00000000000b',good='a'.repeat(64),other='b'.repeat(64),write='c'.repeat(64);
   const device=()=>{const data=new Map<string,string>();vi.stubGlobal('localStorage',{getItem:(key:string)=>data.get(key)??null,setItem:(key:string,value:string)=>void data.set(key,value),key:(n:number)=>[...data.keys()][n]??null,get length(){return data.size;}});return data;};
+  it('only accepts a pasted keyless room link for a room already remembered here', () => {
+    device(); rememberRoom({id:A,readKey:good});
+    const link = (id: string, hash = '') => new URL('https://guide.test/?room=' + id + hash);
+    expect(canJoinRoom(link(A))).toBe(true);
+    expect(canJoinRoom(link(B))).toBe(false);
+    expect(canJoinRoom(link(B, '#view=' + other))).toBe(true);
+    expect(canJoinRoom(link(A, '#view=bad'))).toBe(false);
+    expect(canJoinRoom(link('-'.repeat(36), '#view=' + other))).toBe(false);
+    expect(canJoinRoom(link('abc'))).toBe(false);
+    expect(canJoinRoom(link('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', '#view=' + other))).toBe(false);
+  });
   const open=(address:string)=>{vi.stubGlobal('location',{href:'https://guide.test'+address});vi.stubGlobal('history',{replaceState:vi.fn()});return restoreRoom();};
   const server=(accepted:string)=>vi.stubGlobal('fetch',vi.fn(async(_url:string,init:RequestInit)=>{const {key}=JSON.parse(init.body as string);return new Response(key===accepted?'{"footages":[]}':'{"error":"no"}',{status:key===accepted?200:403});}));
   it('keeps the own room findable after somebody else\'s link was opened',()=>{

@@ -10,13 +10,13 @@ const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright')
 const base = process.env.AUDIT_URL || 'http://127.0.0.1:4173', db = memoryDb(), checks: string[] = [], failures: string[] = [], errors: string[] = [];
 type Options = { slowTraining?: number; modelRefused?: boolean; storageBlocked?: boolean; workerGone?: boolean };
 const worker = ({ slowTraining = 20, modelRefused = false }: Options) => `let clips = 0; self.onmessage = ({ data: { id, action, model, sourceIds, t } }) => { if (action === 'restore') clips = model.sourceIds.length;
-  const result = action === 'predict' ? { label: 'model of ' + clips, reason: '', similarity: .9, inliers: 40, immediate: true, latencyMs: 5 } : action === 'extract' ? { feature: { t, embedding: Array.from({ length: 384 }, (_, i) => i ? 0 : 1), points: [], descriptors: '', width: 288, height: 512, sharpness: 99, brightness: 99 } }
+  const result = action === 'evaluate' ? { label: 'Word' } : action === 'predict' ? { label: 'model of ' + clips, reason: '', similarity: .9, inliers: 40, immediate: true, latencyMs: 5 } : action === 'extract' ? { feature: { t, embedding: Array.from({ length: 384 }, (_, i) => i ? 0 : 1), points: [], descriptors: '', width: 288, height: 512, sharpness: 99, brightness: 99 } }
     : action === 'train' ? { version: 'fewshot-dinov2-v3', featureModel: 'dinov2-small-q8-orb-v1', sourceIds, trainedAt: '2027-01-01T00:00:00Z', classes: [], supports: [] } : true;
   setTimeout(() => self.postMessage(${modelRefused} && action === 'restore' ? { id, error: 'refused' } : { id, result }), action === 'train' ? ${slowTraining} : 20); };`;
 const request = (ip: string) => ({ headers: { 'x-vercel-forwarded-for': ip }, socket: {} }) as any;
-async function addClip(roomId: string, label: string) {
+async function addClip(roomId: string, label: string, kind = 'reference') {
   const footageId = randomUUID(); await db.collection('frames').insertOne({ footageId, n: 0, feature: {} } as any);
-  await db.collection('footages').insertOne({ roomId, footageId, label, background: false, kind: 'reference', status: 'ready', frameCount: 1, duration: 5, size: 10, chunks: 1, mime: 'video/webm', cover: 'data:image/jpeg;base64,AA==', createdAt: new Date(), reservation: 0 } as any);
+  await db.collection('footages').insertOne({ roomId, footageId, label, background: false, kind, status: 'ready', frameCount: 1, duration: 5, size: 10, chunks: 1, mime: 'video/webm', cover: 'data:image/jpeg;base64,AA==', createdAt: new Date(), reservation: 0 } as any);
 }
 let owners = 10; // Every owner has an address of their own.
 async function makeRoom(...labels: string[]) {
@@ -62,7 +62,46 @@ const focused = (page: any) => page.evaluate(() => document.activeElement!.class
 const link = (room: { id: string; readKey: string }) => `${base}/?room=${room.id}#view=${room.readKey}`;
 const own = await makeRoom('My clip'), friend = await makeRoom('Friend clip'), two = await makeRoom('One', 'Two'), pair = await makeRoom('One', 'Two'), mine = await makeRoom('Old clip'), tabs = await makeRoom('One', 'Two'), keys = await makeRoom('One', 'Two');
 const retryRoom = await makeRoom('One', 'Two'), delayed = await makeRoom('First');
+const evaluated = await makeRoom('Word'), edited = await makeRoom('Word');
+for (const room of [evaluated, edited]) await addClip(room.id, 'Word', 'validation');
+async function evaluateClips(page: any) {
+  await menu(page); await places(page, 'Word', 'Word');
+  await page.locator('.advanced-tools summary').click();
+  await page.locator('.advanced-tools button').last().click();
+  await page.locator('.evaluation-report').waitFor();
+}
 const steps = [
+  () => step('evaluation does not follow a guest into a new room', null, async page => {
+    await page.goto(link(evaluated)); await teach(page); await evaluateClips(page);
+    await page.locator('[role=dialog] button.wide').first().click(); await page.locator('.qr-image').waitFor();
+    await close(page); await menu(page); await page.locator('.advanced-tools summary').click();
+    assert.equal(await page.locator('.footage').count(), 0);
+    assert.equal(await page.locator('.evaluation-report').count(), 0);
+  }),
+  () => step('deleting an evaluated clip invalidates its report', edited, async page => {
+    await page.goto(base + '/teach'); await evaluateClips(page);
+    await page.locator('.footage-actions button', { hasText: 'Delete' }).first().click();
+    await places(page, 'Word');
+    assert.equal(await page.locator('.evaluation-report').count(), 0);
+  }),
+  () => step('invalid pasted links stay editable and a corrected room link opens', null, async page => {
+    await page.goto(base + '/'); await menu(page);
+    const input = page.locator('#join-link'), go = page.locator('.join-form button');
+    for (const bad of ['abc', friend.id, friend.id + '#view=bad']) {
+      await input.fill(base + '/?room=' + bad); await go.click();
+      await page.locator('[role=dialog] .warning').waitFor({ timeout: 2500 });
+      assert.equal(await input.inputValue(), base + '/?room=' + bad);
+    }
+    await input.fill(link(friend)); await go.click(); await page.locator('.camera-start-page p', { hasText: '1' }).waitFor();
+  }),
+  () => step('explicit guide language survives changes in the header and menu', null, async page => {
+    await page.goto(base + '/walk/post-office');
+    const guide = page.locator('#guide-language-post-office');
+    await guide.selectOption('vi'); await page.locator('.language-select').selectOption('ja');
+    assert.equal(await guide.inputValue(), 'vi');
+    await page.reload(); await menu(page); await page.locator('.language-ko').click(); await close(page);
+    assert.equal(await guide.inputValue(), 'vi');
+  }),
   () => step('leaving teaching without a room keeps the public camera', null, async page => {
     await page.goto(base + '/'); await teach(page);
     await page.locator('.leave-studio').click(); await page.waitForFunction(() => location.pathname === '/');

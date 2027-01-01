@@ -19,6 +19,8 @@ const metersText = (meters: number) => meters >= 1000 ? `${(meters / 1000).toFix
 const inside = (point: Place) => point.lat >= 10.25 && point.lat <= 11.4 && point.lon >= 106.15 && point.lon <= 107.4;
 export default function MapsPanel({ tourRequest }: { tourRequest?: TourRouteRequest | null } = {}) {
   const {t,m,locale}=useLocale();
+  const locationName = useRef(t('myLocation'));
+  locationName.current = t('myLocation');
   const [pickField,setPickField]=useState<Field|null>(null),[pickByKey,setPickByKey]=useState(false),[drag,setDrag]=useState<{x:number;y:number;field:Field}|null>(null);
   const [origin, setOrigin] = useState<Place | null>(null), [destination, setDestination] = useState<Place | null>(null);
   const [originText, setOriginText] = useState(''), [destinationText, setDestinationText] = useState('');
@@ -92,6 +94,7 @@ export default function MapsPanel({ tourRequest }: { tourRequest?: TourRouteRequ
   // Whatever is still running belongs to the old points, so it no longer holds the controls either.
   function invalidate() { generation.current++; setBusy(false); setRoad(null); setJourney(null); setResults([]); setError(''); }
   async function search(field: 'origin' | 'destination') {
+    setResults([]);
     const query = (field === 'origin' ? originText : destinationText).trim(); if (query.length < 2) { setError('Nhập tên địa điểm hoặc địa chỉ để tìm.'); return; }
     const coordinate = query.match(/^(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)$/);
     if (coordinate) {
@@ -113,7 +116,7 @@ export default function MapsPanel({ tourRequest }: { tourRequest?: TourRouteRequ
     setBusy(true); setProgress('Đang lấy vị trí…'); setError(''); const current = generation.current;
     navigator.geolocation.getCurrentPosition(position => {
       if (!mounted.current || current !== generation.current) return;
-      const point = { id: 'current', name: t('myLocation'), lat: position.coords.latitude, lon: position.coords.longitude };
+      const point = { id: 'current', name: locationName.current, lat: position.coords.latitude, lon: position.coords.longitude };
       if (inside(point)) choose(point, 'origin'); else setError('Vị trí hiện tại ngoài khu vực TP.HCM. Bạn có thể nhập điểm đi.');
       setBusy(false);
     }, () => { if (mounted.current && current === generation.current) { setError('Chưa lấy được vị trí. Cấp quyền hoặc nhập điểm đi.'); setBusy(false); } }, { enableHighAccuracy: true, timeout: 10000, maximumAge: 30000 });
