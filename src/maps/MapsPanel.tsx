@@ -156,7 +156,7 @@ export default function MapsPanel({ tourRequest }: { tourRequest?: TourRouteRequ
           active(); setProgress('Đang tìm tuyến và trạm chuyển…'); return transitPlan(from, to, options);
         }, async (from, to) => {
           active(); return (await rpc<{ route: RoadRoute }>('maps.route', { origin: from, destination: to, mode: 'walk' })).route;
-        }, from, to, (i, count) => setProgress(`Đang kiểm tra đường đi bộ ${i}/${count}…`));
+        }, from, to, (i, count) => { active(); setProgress(`Đang kiểm tra đường đi bộ ${i}/${count}…`); });
         if (current === generation.current && mounted.current) { setJourney(result); setExpanded(true); }
       }
       if (mounted.current && current === generation.current) { setCollapsed(true); setError(''); }

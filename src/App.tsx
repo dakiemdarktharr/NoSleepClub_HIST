@@ -82,7 +82,9 @@ export default function App() {
   const initialization = useRef<Promise<void> | null>(null);
   const recorder = useRef<MediaRecorder | null>(null);
   const recordingNow = useRef(false);
+  const recognitionRequested = useRef(false);
   const recognizing = useRef(false);
+  const [runningModel, setRunningModel] = useState<TrainedClassifier | null>(null);
   const generation = useRef(0);
   const cameraGeneration = useRef(0);
   const captures = useRef<CapturedFrame[]>([]);
@@ -104,7 +106,10 @@ export default function App() {
   const evaluationClips = JSON.stringify([room?.id, ...readyClips.map(item => item.id).sort()]);
   const referenceClips = readyClips.filter(item => item.kind === 'reference');
   const labels = new Set(referenceClips.filter(item => !item.background).map(item => item.label.toLocaleLowerCase('vi')));
-  const matchedSite = useRoom ? roomSite(prediction.label, footages) : prediction.label?.startsWith('tour:') ? siteById(prediction.label.slice(5)) : undefined;
+  // The library can change before the worker accepts a replacement model.
+  const matchedSite = useRoom
+    ? prediction.label && currentModel(runningModel, sourceIdsFor(footages)) ? roomSite(prediction.label, referenceClips.filter(clip => clip.frameCount > 0)) : undefined
+    : prediction.label?.startsWith('tour:') ? siteById(prediction.label.slice(5)) : undefined;
 
   const fail = (value: unknown) => { setError(value instanceof Error ? value.message : String(value)); };
   // Each view, room and source selection owns its own asynchronous work.
@@ -242,7 +247,7 @@ export default function App() {
     throw new Error('Chờ camera hiện hình rồi thử lại.');
   }
   function stopCamera() {
-    setOpeningCamera(false);
+    setOpeningCamera(false); recognitionRequested.current = false; setRunningModel(null);
     cameraGeneration.current++; generation.current++; recognizing.current = false;
     if (captureTimer.current) clearInterval(captureTimer.current);
     if (stopTimer.current) clearTimeout(stopTimer.current);
@@ -381,7 +386,10 @@ export default function App() {
       // Camera permission/playback finishes independently of a cold model download.
       // A stale preparation must never restart recognition after switching to Maps.
       void ensureVision().then(async () => {
-        if (current === cameraGeneration.current) await startRecognition();
+        if (current !== cameraGeneration.current) return;
+        recognitionRequested.current = true;
+        // A replacement key may have been confirmed while permission or playback was pending.
+        await startRecognition(false, roomNow.current);
       }).catch(error => { if (current === cameraGeneration.current) { stopCamera(); fail(error); } });
     } catch (error) {
       if (current !== cameraGeneration.current) return; // The visitor has already left the camera.
@@ -414,11 +422,19 @@ export default function App() {
     const pause = () => { setPrediction(emptyPrediction); recognizing.current = false; generation.current++; };
     if (!update) pause(); // An update keeps recognizing with the old model until the new one is there.
     let model: TrainedClassifier | null;
-    if (useRoom && target) {
+    const roomSource = sourceIsRoom.current;
+    if (roomSource && target) {
       if (update) {
-        const clips = await refresh(target);
-        if (!current()) return;
-        model = await prewarm(target, clips);
+        try {
+          const clips = await refresh(target);
+          if (!current()) return;
+          model = await prewarm(target, clips);
+        } catch (error) {
+          if (!current() || currentCamera !== cameraGeneration.current) return;
+          // A failed update may have superseded the first start, leaving no loop to fall back to.
+          if (recognitionRequested.current && !recognizing.current) stopCamera();
+          throw error;
+        }
       } else model = await (preparation.current || loadRoomModel(target));
     } else {
       await ensureVision(); model = await publicReferenceModel();
@@ -436,7 +452,8 @@ export default function App() {
     }
     if (!current() || generation.current !== restoring || !stream.current || cameraGeneration.current !== currentCamera) return;
     temporal.current = new TemporalGate(); recognizing.current = true;
-    setStatus(!useRoom ? '' : model.classes.length ? 'Đã nạp bộ phân loại đã học. Hướng camera vào khu vực đã quay.' : 'Phòng chưa có mẫu. Vào Dạy một nơi để quay video trước.');
+    setRunningModel(roomSource ? model : null);
+    setStatus(!roomSource ? '' : model.classes.length ? 'Đã nạp bộ phân loại đã học. Hướng camera vào khu vực đã quay.' : 'Phòng chưa có mẫu. Vào Dạy một nơi để quay video trước.');
     void loop();
   }
   function startRecording() {
@@ -522,7 +539,7 @@ export default function App() {
       current = inContext(target);
       if (!target) return;
       if (activeRole.current !== 'user' || !sourceIsRoom.current) await refresh(target);
-      else if (recognizing.current) await startRecognition(true, target);
+      else if (recognitionRequested.current) await startRecognition(true, target);
       else await loadRoomModel(target);
     }).catch(error => { if (current()) fail(error); });
   }

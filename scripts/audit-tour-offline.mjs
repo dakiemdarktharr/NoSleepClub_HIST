@@ -1,5 +1,6 @@
 // Use a production build (npm run build; npm run preview) to exercise the real service worker.
 import assert from 'node:assert/strict';
+import { readdir } from 'node:fs/promises';
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const base = process.env.AUDIT_URL || 'http://127.0.0.1:4173';
 const browser = await chromium.launch({ headless:true, args:['--enable-unsafe-swiftshader'], ...(process.env.CHROMIUM_EXECUTABLE ? {executablePath:process.env.CHROMIUM_EXECUTABLE} : {}) });
@@ -41,5 +42,37 @@ try {
  await page.getByRole('dialog').locator('.modal-heading button').click();
  const cached=await page.evaluate(async()=>{const keys=await caches.keys(),urls=[];for(const key of keys.filter(key=>key.startsWith('nep-pho-guide-'))){const cache=await caches.open(key);urls.push(...(await cache.keys()).map(item=>item.url));}return urls;});
  assert.ok(cached.length>5);assert.ok(cached.every(url=>!url.includes('/api/')&&!url.includes('room=')&&!url.includes('huggingface')));assert.deepEqual(errors,[]);
- console.log(JSON.stringify({offlineGuide:true,offlineReload:'/walk/cathedral',book:true,photos:true,sources:true,voiceUnavailableFallback:true,cacheEntries:cached.length,privateCacheEntries:0,shareLink:link,errors},null,2));
+ // Use a separate browser cache so synthetic entries cannot affect the offline walk.
+ const extra = await browser.newContext(), probe = await extra.newPage();
+ await probe.goto(base + '/'); await probe.evaluate(() => navigator.serviceWorker.ready);
+ await probe.reload(); await probe.waitForFunction(() => !!navigator.serviceWorker.controller);
+ const fonts = (await readdir('dist/assets')).filter(name => name.startsWith('noto-serif-sc-') && name.endsWith('.woff2')).slice(0, 9);
+ assert.equal(fonts.length, 9);
+ const counts = await probe.evaluate(async names => {
+   const key = (await caches.keys()).find(name => name.startsWith('nep-pho-guide-runtime-'));
+   if (!key) throw new Error('No runtime cache');
+   const runtime = await caches.open(key);
+   const seed = async count => {
+     for (let i = (await runtime.keys()).length; i < count; i++) await runtime.put('/assets/test-' + i + '.woff2', new Response('fixture'));
+   };
+   const fetchAndCount = async names => {
+     const paths = names.map(name => '/assets/' + name);
+     await Promise.all(paths.map(async path => (await fetch(path)).arrayBuffer()));
+     for (let attempt = 0; attempt < 50; attempt++) {
+       const keys = await runtime.keys();
+       if (keys.length <= 60 && paths.every(path => keys.some(item => new URL(item.url).pathname === path))) return keys.length;
+       await new Promise(done => setTimeout(done, 50));
+     }
+     const keys = await runtime.keys();
+     if (!paths.every(path => keys.some(item => new URL(item.url).pathname === path))) throw new Error('New assets missing');
+     return keys.length;
+   };
+   await seed(60);
+   const concurrent = await fetchAndCount(names.slice(0, 8));
+   await seed(64);
+   return [concurrent, await fetchAndCount(names.slice(8))];
+ }, fonts);
+ await extra.close();
+ assert.deepEqual(counts, [60, 60], 'runtime sizes after parallel fetches and a pre-existing overflow: ' + counts);
+ console.log(JSON.stringify({offlineGuide:true,runtimeSizes:counts,offlineReload:'/walk/cathedral',book:true,photos:true,sources:true,voiceUnavailableFallback:true,cacheEntries:cached.length,privateCacheEntries:0,shareLink:link,errors},null,2));
 }finally{await browser.close();}

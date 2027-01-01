@@ -53,6 +53,35 @@ const moved = page => page.waitForFunction(() => document.querySelector('#map-or
 const desk = { reducedMotion: 'reduce', viewport: { width: 1280, height: 800 }, isMobile: false, hasTouch: false };
 // Three at a time: they all draw on the processor.
 const steps = [
+  () => step('late transit progress cannot overwrite a new road search', async (page, net) => {
+    let resume;
+    const held = new Promise(resolve => { resume = resolve; });
+    await page.route(/transit\.worker/, async route => {
+      await held;
+      await route.fulfill({ contentType: 'text/javascript', body: `
+        self.onmessage = ({data: {id, origin, destination}}) => {
+          const stop = {...origin, id: 'stop'};
+          self.postMessage({id, journey: {legs: [
+            {kind:'walk', from:origin, to:stop}, {kind:'bus'}, {kind:'walk', from:stop, to:destination}
+          ]}});
+          console.log('sent delayed plan');
+        };` });
+    });
+    await ends(page); await pinned(page);
+    const transit = page.waitForRequest(/transit\.worker/);
+    await page.locator('.transport-tabs button').nth(2).click(); await transit;
+    await dragStart(page); await moved(page); await idle(page);
+    net.hold('maps.route');
+    const road = page.waitForRequest(r => r.url().endsWith('/api/rpc') && r.postDataJSON().action === 'maps.route');
+    await page.locator('.transport-tabs button').first().click(); await road;
+    const text = await submit(page).innerText();
+    const sent = page.waitForEvent('console', message => message.text() === 'sent delayed plan');
+    resume(); await sent; await page.waitForTimeout(300);
+    const after = await submit(page).innerText();
+    assert.equal(after, text, 'progress changed from ' + text + ' to ' + after);
+    assert.equal(net.asked('maps.route'), 1);
+    await net.release(); await page.locator('.route-summary').waitFor();
+  }, desk),
   () => step('changing language keeps the selected route coordinates despite a matching landmark ID', async page => {
     const place = { id: 'W39598493', name: 'Alternate', lat: 10.7771, lon: 106.6954 }, requests = [];
     await page.route('**/api/rpc', route => {

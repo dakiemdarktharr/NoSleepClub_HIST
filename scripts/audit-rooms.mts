@@ -126,6 +126,65 @@ const racing = await makeRoom('Keep', 'Remove'), failing = await makeRoom('Keep'
 const changing = await makeRoom('Own');
 const saved = await makeRoom(), failedSave = await makeRoom();
 const steps = [
+  () => step('a failed refresh during initial model loading lets the visitor restart', null, async (page, net) => {
+    const release = holdReply(net, 'model.get');
+    await page.goto(link(guest)); await waitUntilHeld(page, net);
+    await page.locator('.camera-start').click(); await page.locator('.recognition-result').waitFor();
+    await page.route('**/api/rpc', async (route: any) => route.request().postDataJSON().action === 'model.get'
+      ? route.fulfill({ status: 503, json: { error: 'Offline' } }) : route.fallback());
+    await menu(page); await page.locator('[role=dialog] button.wide').last().click();
+    await page.locator('[role=dialog] .warning').waitFor(); await close(page); await release(page);
+    assert.equal(await page.locator('.camera-start').count(), 1, 'stuck preparing after a manual refresh');
+  }),
+  () => step('a failed model refresh never points the running label to a replacement clip', null, async (page, net) => {
+    const target = await makeRoom('model of 1');
+    const bind = async (siteId: string) => db.collection('footages').updateOne({ roomId: target.id }, { $set: { siteId } });
+    await bind('post-office');
+    await page.goto(link(target)); await page.locator('.camera-start').click();
+    const story = page.locator('.recognized-story');
+    await story.waitFor();
+    const first = await page.locator('.recognition-result strong').innerText();
+    await db.collection('footages').deleteOne({ roomId: target.id });
+    await addClip(target.id, 'model of 1'); await bind('palace');
+    const release = holdReply(net, 'model.get', true);
+    const refresh = page.locator('[role=dialog] button.wide').last();
+    await menu(page); await refresh.click(); await waitUntilHeld(page, net);
+    await release(page); await page.locator('[role=dialog] .warning').waitFor(); await close(page);
+    await page.waitForTimeout(300);
+    const label = await page.locator('.recognition-result strong').innerText();
+    assert.ok(label === first || label === 'model of 1' && await story.count() === 0, 'old model linked to ' + label);
+    await menu(page); await refresh.click(); await close(page);
+    await result(page, 'Independence Palace'); await story.click();
+    await page.waitForFunction(() => location.pathname === '/walk/palace');
+  }),
+  ...['permission', 'previous room request', 'failed model'].map(phase => () => step('a confirmed room key resumes recognition during ' + phase, { id: guest.id, readKey: 'f'.repeat(64) }, async (page, net, context) => {
+    let finish!: () => void;
+    const held = new Promise<void>(resolve => { finish = resolve; });
+    if (phase !== 'permission') await context.route('**/api/rpc', async (route: any) => {
+      if (phase === 'failed model' && route.request().postDataJSON().action === 'model.get') return route.fulfill({ status: 503, json: { error: 'Offline' } });
+      if (route.request().postDataJSON().key === 'f'.repeat(64)) await held;
+      await route.fallback();
+    });
+    const release = holdReply(net, 'workspace.get');
+    await page.goto(link(guest)); await waitUntilHeld(page, net);
+    if (phase === 'permission') await page.evaluate(() => {
+      (window as any).gate = () => new Promise<void>(resolve => { (window as any).allow = resolve; });
+    });
+    await page.locator('.camera-start').click();
+    if (phase === 'permission') await page.waitForFunction(() => !!(window as any).allow);
+    else await page.locator('.recognition-result').waitFor();
+    const model = page.waitForResponse((r: any) => r.url().endsWith('/api/rpc') && r.request().postDataJSON().action === 'model.get');
+    await release(page); await model;
+    if (phase === 'permission') await page.evaluate(() => (window as any).allow());
+    finish();
+    if (phase === 'failed model') {
+      await page.locator('.error-toast').waitFor();
+      assert.equal(await page.locator('.camera-start').count(), 1, 'failed key refresh left the camera preparing');
+      return;
+    }
+    await result(page, 'model of 1');
+    assert.equal(await page.locator('.error-toast').count(), 0);
+  })),
   ...[false, true].map(fail => () => step('saving closes the discard prompt even if the upload ' + (fail ? 'fails' : 'succeeds'), fail ? failedSave : saved, async (page, net, context) => {
     let resume!: () => void;
     const held = new Promise<void>(resolve => { resume = resolve; });

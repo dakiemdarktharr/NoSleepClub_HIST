@@ -28,7 +28,7 @@ self.addEventListener('fetch',event=>{
   event.respondWith((async()=>{try{const response=await fetch(request,{signal:AbortSignal.timeout(5000)});if(response.ok)return response;}catch{}return (await (await caches.open(SHELL)).match('/',{ignoreVary:true}))||Response.error();})());return;
  }
  if(!url.search&&(/^\\/assets\\/[^/]+\\.(js|css|woff2)$/.test(url.pathname)||/^\\/guide\\/(post-office|cathedral|palace)\\.jpg$/.test(url.pathname)||/^\\/art\\/(indochine-tiles|dragon|compass)\\.svg$/.test(url.pathname)||/^\\/book\\/(n?[0-4]|street)\\.webp$/.test(url.pathname)||url.pathname==='/icon.svg')){
-  event.respondWith((async()=>{const shell=await caches.open(SHELL),runtime=await caches.open(RUNTIME),cached=await shell.match(request,{ignoreVary:true})||await runtime.match(request,{ignoreVary:true});if(cached)return cached;const response=await fetch(request);if(response.ok){const copy=response.clone();event.waitUntil((async()=>{await runtime.put(request,copy);const keys=await runtime.keys();if(keys.length>60)await runtime.delete(keys[0]);})().catch(()=>{}));}return response;})());
+  event.respondWith((async()=>{const shell=await caches.open(SHELL),runtime=await caches.open(RUNTIME),cached=await shell.match(request,{ignoreVary:true})||await runtime.match(request,{ignoreVary:true});if(cached)return cached;const response=await fetch(request);if(response.ok){const copy=response.clone();event.waitUntil((async()=>{await runtime.put(request,copy);const keys=await runtime.keys();if(keys.length>60)await Promise.all(keys.slice(0,keys.length-60).map(key=>runtime.delete(key)));})().catch(()=>{}));}return response;})());
  }
 });
 `;
