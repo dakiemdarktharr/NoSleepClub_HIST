@@ -102,6 +102,9 @@ async function dropIfRemoved(db: Db, collection: 'chunks' | 'frames', footageId:
   await db.collection(collection).deleteMany({ footageId });
   throw new HttpError(404, NO_FOOTAGE);
 }
+async function referencesChanged(db: Db, roomId: string) {
+  await db.collection('workspaces').updateOne({ roomId }, { $inc: { datasetVersion: 1 }, $unset: { modelArtifact: '' } });
+}
 export async function dispatch(db: Db, req: Request, input: unknown): Promise<unknown> {
   const payload = z.record(z.string(), z.unknown()).parse(input);
   const action = z.string().max(40).parse(payload.action);
@@ -166,7 +169,8 @@ export async function dispatch(db: Db, req: Request, input: unknown): Promise<un
   const footage = await footageFor(db, roomId, payload.footageId);
   const footageId = footage.footageId;
   if (action === 'footage.delete') {
-    if (await removeFootage(db, roomId, { roomId, footageId })) await db.collection('workspaces').updateOne({ roomId }, { $inc: { datasetVersion: 1 }, $unset: { modelArtifact: '' } });
+    const removed = await removeFootage(db, roomId, { roomId, footageId });
+    if (removed?.status === 'ready' && removed.kind === 'reference' && removed.frameCount > 0) await referencesChanged(db, roomId);
     return { deleted: true };
   }
   if (action === 'footage.chunk') {
@@ -196,9 +200,12 @@ export async function dispatch(db: Db, req: Request, input: unknown): Promise<un
       db.collection('frames').countDocuments({ footageId }),
     ]);
     if (stored?.count !== footage.chunks || stored.bytes !== footage.size || frames !== footage.frameCount) throw new HttpError(409, 'Footage chưa được tải lên đầy đủ. Hãy thử lưu lại.');
-    const done = await db.collection('footages').updateOne({ roomId, footageId }, { $set: { status: 'ready' } });
-    if (!done.matchedCount) throw new HttpError(404, NO_FOOTAGE);
-    await db.collection('workspaces').updateOne({ roomId }, { $inc: { datasetVersion: 1 }, $unset: { modelArtifact: '' } });
+    // Only the request that changes pending to ready can change the training set.
+    const clips = db.collection('footages');
+    const done = await clips.updateOne({ roomId, footageId, status: 'pending', createdAt: { $gt: new Date(Date.now() - PENDING_MAX) } }, { $set: { status: 'ready' } });
+    if (!done.matchedCount) {
+      if (!await clips.countDocuments({ roomId, footageId, status: 'ready' })) throw new HttpError(404, NO_FOOTAGE);
+    } else if (footage.kind === 'reference' && footage.frameCount > 0) await referencesChanged(db, roomId);
     return { saved: true };
   }
   if (footage.status !== 'ready') throw new HttpError(409, 'Footage chưa sẵn sàng.');

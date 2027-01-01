@@ -124,6 +124,47 @@ describe('storage lockout', () => {
     await db.collection('chunks').updateOne({ footageId: id, n: 0 }, { $set: { data: Buffer.alloc(99) } });
     await expect(call(user.ip, 'footage.complete', { ...as(user), footageId: id })).rejects.toThrow('chưa được tải lên đầy đủ');
   });
+  it('counts concurrent completions once and keeps the trained model on retry', async () => {
+    const owner = await room('198.51.100.7'), id = await create(owner, 100);
+    await upload(owner, id, 100);
+    const complete = () => call(owner.ip, 'footage.complete', { ...as(owner), footageId: id });
+    await Promise.all([complete(), complete()]);
+    expect.soft((await db.collection('workspaces').findOne({ roomId: owner.roomId }))?.datasetVersion).toBe(1);
+    const model = { version: CLASSIFIER_VERSION, featureModel: MODEL, sourceIds: [id], trainedAt: new Date().toISOString(), classes: [], supports: [] };
+    await call(owner.ip, 'model.save', { ...as(owner), model });
+    await complete();
+    expect.soft((await call(owner.ip, 'model.get', as(owner))).model).toEqual(model);
+    expect((await db.collection('workspaces').findOne({ roomId: owner.roomId }))?.datasetVersion).toBe(1);
+    await consistent();
+  });
+  it('keeps a trained model when discarding a pending upload or saving a validation clip', async () => {
+    const owner = await room('198.51.100.7'), id = await save(owner, 100);
+    const model = { version: CLASSIFIER_VERSION, featureModel: MODEL, sourceIds: [id], trainedAt: new Date().toISOString(), classes: [], supports: [] };
+    await call(owner.ip, 'model.save', { ...as(owner), model });
+    const discard = (footageId: string) => call(owner.ip, 'footage.delete', { ...as(owner), footageId });
+    await discard(await create(owner, 100));
+    expect.soft((await call(owner.ip, 'model.get', as(owner))).model).toEqual(model);
+    await call(owner.ip, 'model.save', { ...as(owner), model });
+    const { id: footageId } = await call(owner.ip, 'footage.create', { ...as(owner), data: { ...meta(100), kind: 'validation' } });
+    await upload(owner, footageId, 100);
+    await call(owner.ip, 'footage.complete', { ...as(owner), footageId });
+    expect.soft((await call(owner.ip, 'model.get', as(owner))).model).toEqual(model);
+    await call(owner.ip, 'model.save', { ...as(owner), model });
+    await discard(footageId);
+    expect.soft((await call(owner.ip, 'model.get', as(owner))).model).toEqual(model);
+    await Promise.allSettled([call(owner.ip, 'model.save', { ...as(owner), model }), discard(id)]);
+    expect((await call(owner.ip, 'model.get', as(owner))).model).toBeNull();
+    await consistent();
+  });
+  it('does not complete a pending upload past its maximum age', async () => {
+    const owner = await room('198.51.100.7'), footageId = await create(owner, 100);
+    await upload(owner, footageId, 100);
+    later(minutes(61));
+    await expect(call(owner.ip, 'footage.complete', { ...as(owner), footageId })).rejects.toMatchObject({ code: 404 });
+    await create(owner, 100);
+    expect(await db.collection('footages').countDocuments({ footageId })).toBe(0);
+    await consistent();
+  });
   it('recounts a drifted counter only once it has been quiet', async () => {
     const user = await room('198.51.100.7');
     await db.collection('quota').updateOne({ key: 'app' }, { $set: { reserved: 360 * MiB, touchedAt: new Date() } }, { upsert: true });
