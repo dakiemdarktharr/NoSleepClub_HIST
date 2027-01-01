@@ -12,6 +12,14 @@ const network = (stops: TransitStop[], lines: TransitLine[]): TransitNetwork => 
 const road = (from: Place, to: Place, seconds?: number, meters = distance(from, to)): RoadRoute => ({ meters, seconds: seconds ?? meters / 1.35, coordinates: [[from.lat, from.lon], [to.lat, to.lon]], instructions: [{ text: 'Walk to ' + to.name, meters, type: 1 }], provider: 'test fixture' });
 
 describe('estimated transit time, not distance preference', () => {
+  it('cannot extend the final walk with a transfer to a stop where nobody boards', async () => {
+    const stop = (id: string, meters: number) => point(id, meters / 111195, 0);
+    const start = stop('A', 0), alight = stop('B', 5000), transfer = stop('C', 5200), end = stop('D', 6100), far = stop('E', 12500);
+    const planner = new TransitPlanner(network([start, alight, transfer, far], [line('first', [start, alight]), line('second', [transfer, far])]));
+    const search = verifyJourney(async options => planner.find(start, end, options),
+      async (from, to) => road(from, to, 30, from.id === 'B' ? 550 : 1200), start, end);
+    await expect(search).rejects.toThrow(/1 km/);
+  });
   it('chooses a faster transfer over a slower direct service', () => {
     const planner = new TransitPlanner(network([a,b,c], [line('slow', [a,c], 60), line('01',[a,b],5),line('02',[b,c],5)]));
     const result = planner.find(a,c)!;

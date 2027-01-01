@@ -18,6 +18,7 @@ describe('reverse address labels keep the exact selected coordinates separate',(
   });
   it('does not call a city-only result a pinned address',()=>{
     expect(pinnedAddress(feature({city:'Thành phố Hồ Chí Minh'}),pin)).toBeNull();
+    expect(pinnedAddress(feature({name:'Test City',city:'Test City'}),pin)).toBeNull();
     expect(pinnedAddress(undefined,pin)).toBeNull();
   });
 });

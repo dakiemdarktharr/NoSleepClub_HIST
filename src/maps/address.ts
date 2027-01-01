@@ -10,6 +10,6 @@ export function pinnedAddress(feature: ReverseFeature | undefined, pin: { lat: n
   const p = feature.properties;
   const street = [p.housenumber, p.street].filter(value => value !== undefined && value !== '').join(' ');
   const parts = [street || p.name, p.district || p.locality, p.city || p.county, p.country].filter((value): value is string => !!value?.trim());
-  if (!street && !p.name) return null;
+  if (!street && (!p.name?.trim() || p.name.trim().toLowerCase() === p.city?.trim().toLowerCase())) return null;
   return [...new Set(parts.map(value => value.trim()))].join(', ').slice(0, 700);
 }

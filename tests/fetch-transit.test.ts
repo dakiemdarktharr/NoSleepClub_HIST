@@ -5,12 +5,29 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { expect, it } from 'vitest';
 
-it('drops withdrawn timings on a service-only refresh without losing the route', async () => {
+function fixture() {
   const root = mkdtempSync(join(tmpdir(), 'nep-pho-service-'));
+  for (const dir of ['scripts', 'src/maps', 'public/data', '.tmp/transit']) mkdirSync(join(root, dir), { recursive: true });
+  for (const file of ['scripts/fetch-transit.mjs', 'src/maps/service.ts']) copyFileSync(file, join(root, file));
+  const file = join(root, 'public/data/hcm-transit.json');
+  return { root, file };
+}
+
+it('preserves the prior network when every route fails to load', async () => {
+  const { root, file } = fixture();
   try {
-    for (const dir of ['scripts', 'src/maps', 'public/data', '.tmp/transit']) mkdirSync(join(root, dir), { recursive: true });
-    for (const file of ['scripts/fetch-transit.mjs', 'src/maps/service.ts']) copyFileSync(file, join(root, file));
-    const file = join(root, 'public/data/hcm-transit.json');
+    const prior = JSON.stringify({ lines: [{ id: 'b1-2' }], stops: [{ id: 'a' }, { id: 'b' }] });
+    writeFileSync(file, prior);
+    writeFileSync(join(root, '.tmp/transit/_businfo_getallroute.json'), '[{"RouteId":1,"RouteNo":"01"}]');
+    const run = promisify(execFile)(process.execPath, ['--input-type=module', '-e', "globalThis.fetch = async () => { throw Error('offline') }; await import('./scripts/fetch-transit.mjs')"], { cwd: root });
+    await expect.soft(run).rejects.toThrow();
+    expect(readFileSync(file, 'utf8')).toBe(prior);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+}, 30000);
+
+it('drops withdrawn timings on a service-only refresh without losing the route', async () => {
+  const { root, file } = fixture();
+  try {
     const line = { id: 'b1-2', code: '01', stops: ['a', 'b'] };
     writeFileSync(file, JSON.stringify({ sources: [], stops: [{ id: 'a' }, { id: 'b' }], lines: [
       { ...line, runningMinutes: 45, headwayMinutes: [5, 10], serviceHours: '6-18', serviceDays: 'Daily' }

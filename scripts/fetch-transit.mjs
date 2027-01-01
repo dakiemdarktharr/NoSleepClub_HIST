@@ -55,6 +55,7 @@ for (let i = 0; i < routes.length; i++) {
   } catch (error) { failures.push({ route: route.RouteNo, error: error.message }); }
   if ((i + 1) % 10 === 0 || i === routes.length - 1) console.log(JSON.stringify({ completed: i + 1, total: routes.length, directions: lines.length, stops: stops.size, failures: failures.length }));
 }
+if (!lines.length) throw new Error('No usable transit routes were loaded. The existing network was left unchanged.');
 const data = { updatedAt: new Date(oldestSource).toISOString(), sources: [{ name: 'Trung tâm Quản lý Giao thông công cộng TP.HCM / EBMS', url: base + '/businfo/getallroute' }, { name: 'EBMS published running times and headway summaries', url: base + '/businfo/gettimetablebyroute/1' }], stops: [...stops.values()], lines, failures };
 await fs.writeFile(new URL('../public/data/hcm-transit.json', import.meta.url), JSON.stringify(data));
 console.log(JSON.stringify({ complete: true, directions: lines.length, stops: stops.size, failures }));

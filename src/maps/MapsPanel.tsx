@@ -118,15 +118,25 @@ export default function MapsPanel({ tourRequest }: { tourRequest?: TourRouteRequ
       setBusy(false);
     }, () => { if (mounted.current && current === generation.current) { setError('Chưa lấy được vị trí. Cấp quyền hoặc nhập điểm đi.'); setBusy(false); } }, { enableHighAccuracy: true, timeout: 10000, maximumAge: 30000 });
   }
+  function resetPlanner(message: string) {
+    worker.current?.terminate(); worker.current = null;
+    pending.current.forEach(item => { clearTimeout(item.timer); item.reject(new Error(message)); });
+    pending.current.clear();
+  }
   function transitPlan(from: Place, to: Place, options: TransitSearchOptions) {
     if (!worker.current) {
       worker.current = new Worker(new URL('./transit.worker.ts', import.meta.url), { type: 'module' });
       worker.current.onmessage = ({ data }) => { const request = pending.current.get(data.id); if (!request) return; clearTimeout(request.timer); pending.current.delete(data.id); data.error ? request.reject(new Error(data.error)) : request.resolve(data.journey); };
       // A worker that could not start never answers, so the next search gets a new one.
-      worker.current.onerror = () => { worker.current?.terminate(); worker.current = null; pending.current.forEach(item => { clearTimeout(item.timer); item.reject(new Error('Không mở được bộ tìm tuyến. Hãy tải lại trang.')); }); pending.current.clear(); };
+      worker.current.onerror = () => resetPlanner('Không mở được bộ tìm tuyến. Hãy tải lại trang.');
     }
     const id = ++sequence.current;
-    return new Promise<Journey | null>((resolve, reject) => { const timer = setTimeout(() => { pending.current.delete(id); reject(new Error('Tìm tuyến quá lâu. Vui lòng thử lại.')); }, 20000); pending.current.set(id, { resolve, reject, timer }); worker.current!.postMessage({ id, origin: from, destination: to, options }); });
+    return new Promise<Journey | null>((resolve, reject) => {
+      // A stalled network download is shared by every request in this worker.
+      const timer = setTimeout(() => resetPlanner('Tìm tuyến quá lâu. Vui lòng thử lại.'), 20000);
+      pending.current.set(id, { resolve, reject, timer });
+      worker.current!.postMessage({ id, origin: from, destination: to, options });
+    });
   }
   async function plan(nextMode = mode, endpoints?: { origin: Place; destination: Place }) {
     const from = endpoints?.origin || origin, to = endpoints?.destination || destination;

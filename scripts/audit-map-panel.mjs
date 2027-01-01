@@ -119,6 +119,20 @@ const steps = [
     await page.locator('.map-error').waitFor(); assert.match(await page.locator('.map-error').innerText(), /unavailable/);
     await submit(page).click(); await page.locator('.route-line-chips').waitFor({ timeout: 15000 });
   }, { lostPlanner: 1 }),
+  () => step('a stalled transit download is retried after the planner times out', async page => {
+    let downloads = 0;
+    await page.context().route('**/data/hcm-transit.json', route => {
+      if (++downloads > 1) return route.continue(); // Leave the first download unanswered.
+    });
+    await type(page, 'origin', '10.7722, 106.6983'); await type(page, 'destination', '10.8020, 106.7415');
+    await page.locator('.transport-tabs button').nth(2).click();
+    await page.locator('.map-error').waitFor({ timeout: 30000 });
+    assert.equal(downloads, 1);
+    await submit(page).click();
+    await page.locator('.route-line-chips,.map-error').first().waitFor({ timeout: 30000 });
+    assert.equal(downloads, 2);
+    assert.ok(await page.locator('.route-line-chips').isVisible());
+  }),
   () => step('a pin moved during a search ends that search', async (page, net) => {
     await ends(page); await pinned(page);
     net.hold('maps.route'); await submit(page).click(); await page.waitForFunction(() => document.querySelector('.map-submit')?.disabled);

@@ -83,7 +83,8 @@ export class TransitPlanner {
       if (final && current.cost >= final.cost) break;
       if (current.node < count) {
         const stop = this.network.stops[current.node];
-        if (current.boards && ends.has(current.node)) {
+        // A transfer walk must lead to another boarding, never extend the final walk.
+        if (current.boards && !current.walking && ends.has(current.node)) {
           const route = walk(stop, destination);
           if (route && route.meters <= 1400 && current.walked + route.meters <= TRANSIT_ASSUMPTIONS.maxWalkMeters) {
             const cost = current.cost + route.seconds;
