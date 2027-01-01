@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { animate, stagger } from 'motion';
 import { CloudDragon } from './Ornament';
 const PLEATS = 5;
@@ -18,6 +18,11 @@ export function useFold() {
       animate(art, { opacity: 0 }, { duration: .1 });
       await animate(pleats, { transform: ['rotateY(0deg)', 'rotateY(92deg)'] }, { duration: .3, delay: stagger(.035), ease: [.5, 0, .3, 1] });
     } finally { if (id === token.current) { host.style.visibility = 'hidden'; setFolding(false); } }
+  }, []);
+  // Back is the newer choice: the one still waiting is dropped and the screen goes away.
+  useEffect(() => {
+    const back = () => { if (!waiting.current) return; token.current++; waiting.current = false; screen.current!.style.visibility = 'hidden'; setFolding(false); };
+    addEventListener('popstate', back); return () => removeEventListener('popstate', back);
   }, []);
   const screenNode: ReactNode = <div className="fold-screen" ref={screen} aria-hidden="true">{Array.from({ length: PLEATS }, (_, i) => <i key={i}/>)}<CloudDragon/></div>;
   /** waiting: a view was chosen but the screen has not closed over the old one yet. */

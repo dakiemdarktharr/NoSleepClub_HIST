@@ -154,7 +154,7 @@ export default function MapsPanel({ tourRequest }: { tourRequest?: TourRouteRequ
   const transitLook = journey ? journeyPresentation(journey) : null;
   const pinProps=(field:Field)=>({field,disabled:busy,active:pickField===field,onPick:(byKey:boolean)=>{setPickByKey(byKey);setPickField(pickField===field?null:field);setResults([]);setError('');},onDrag:setDrag,onDrop:(x:number,y:number)=>dropPin(x,y,field)});
   return <section ref={panel} onFocus={event => { lastFocus.current = event.target; }} className={`maps-panel ${pickField?'is-picking':''} ${drag?'is-dragging':''}`} aria-label={t('mapRegion')}>
-    <MapCanvas ref={map} origin={origin} destination={destination} road={road} journey={journey} collapsed={collapsed} pickField={pickField} onPin={pinAt}/>
+    <MapCanvas ref={map} origin={origin} destination={destination} road={road} journey={journey} collapsed={collapsed} expanded={expanded} pickField={pickField} onPin={pinAt}/>
     <p className="sr-only" id="map-pin-help">{t('pinHelp')}</p>
     {drag&&<div className={`drag-pin ${drag.field}`} style={{left:drag.x,top:drag.y}} aria-hidden="true">{drag.field==='origin'?'A':'B'}</div>}
     {pickField&&pickByKey&&<div className="pick-cross" aria-hidden="true"/>}

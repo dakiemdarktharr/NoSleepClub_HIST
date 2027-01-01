@@ -46,6 +46,23 @@ for (const size of [[568, 320], [667, 375], [740, 360], [760, 360], [844, 390]])
 }, { locale });
 for (const size of [[568, 320], [667, 375], [740, 360], [844, 390]]) for (const locale of ['en', 'ru']) check(`a phone on its side shows the route, the map's buttons and the ways to travel (${size.join('x')}, ${locale})`, size, async page => { await directions(page, 'cathedral'); await reach(page, ['.map-pin:not(.destination)', '.map-pin.destination', '.map-view-controls button', '.transport-tabs button', '.collapsed-route button']); assert.ok(await page.evaluate(() => { const tabs = document.querySelector('.transport-tabs'); return tabs.scrollWidth <= tabs.clientWidth + 1; }), 'The ways to travel are cut off'); }, { locale, webgl: true });
 for (const size of [[320, 568], [360, 640], [390, 664], [390, 844], [768, 1024], [667, 375], [1280, 800]]) check(`directions to the first stop show its pin beside the search (${size.join('x')})`, size, async page => { await directions(page, 'post-office'); await reach(page, ['.map-pin.destination']); }, { webgl: true });
+for (const size of [[568, 320], [667, 375], [740, 360], [390, 664]]) check(`a route can be changed while it is on show (${size.join('x')})`, size, async page => {
+  await directions(page, 'cathedral'); await page.locator('.collapsed-route button').click(); await page.waitForTimeout(300);
+  for (const selector of ['.transport-tabs', '.map-submit']) { await page.locator(selector).evaluate(element => element.scrollIntoView({ block: 'center', behavior: 'instant' })); await reach(page, [selector === '.map-submit' ? selector : selector + ' button']); }
+}, { webgl: true });
+for (const size of [[390, 844], [390, 664], [768, 1024], [820, 1180], [1280, 800]]) check(`a long bus route can be seen once its steps are closed (${size.join('x')})`, size, async page => {
+  await page.goto(base + '/map'); await page.waitForFunction(() => document.querySelector('.map-view-controls button')?.disabled === false); await page.locator('.transport-tabs button').nth(2).click();
+  for (const [field, place] of [['#map-origin', '10.8790, 106.8140'], ['#map-destination', '10.7535, 106.6612']]) { await page.locator(field).fill(place); await page.keyboard.press('Enter'); await page.waitForTimeout(150); }
+  await page.locator('.map-submit').click(); await page.locator('.route-sheet').waitFor(); await page.waitForTimeout(700);
+  if (await page.locator('.journey-expand').getAttribute('aria-expanded') === 'true') { await page.locator('.journey-expand').click(); await page.waitForTimeout(700); }
+  await reach(page, ['.map-pin']); const apart = await page.evaluate(() => { const [a, b] = [...document.querySelectorAll('.map-pin')].map(pin => pin.getBoundingClientRect()); return Math.round(Math.hypot(a.x - b.x, a.y - b.y)); }); assert.ok(apart >= 90, `the pins are ${apart} px apart`);
+}, { webgl: true });
+check('Back while the page still folds is not overtaken by the older choice', [390, 844], async page => {
+  await page.goto(base + '/walk/cathedral'); await ready(page); await page.locator('.bottom-nav a[href="/camera"]').click(); await page.waitForFunction(() => location.pathname === '/camera'); await page.waitForTimeout(1200);
+  await page.evaluate(() => { document.querySelector('.bottom-nav a[href="/map"]').click(); setTimeout(() => history.back(), 120); }); await page.waitForTimeout(1600);
+  assert.equal(new URL(page.url()).pathname, '/walk/cathedral'); assert.equal(await page.evaluate(() => getComputedStyle(document.querySelector('.fold-screen')).visibility), 'hidden');
+  await page.locator('.bottom-nav a[href="/camera"]').click(); await page.waitForFunction(() => location.pathname === '/camera');
+}, { motion: 'no-preference' });
 check('a choice taken back while the page still folds is not carried out', [390, 844], async page => {
   await page.goto(base + '/walk/cathedral'); await ready(page); await page.evaluate(() => { const link = name => document.querySelector(`.bottom-nav a[href="${name}"]`); link('/camera').click(); setTimeout(() => link('/').click(), 120); });
   await page.waitForTimeout(1600); assert.equal(new URL(page.url()).pathname, '/walk/cathedral'); assert.equal(await page.evaluate(() => getComputedStyle(document.querySelector('.fold-screen')).visibility), 'hidden');

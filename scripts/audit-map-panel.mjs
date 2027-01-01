@@ -87,6 +87,15 @@ const steps = [
     await page.keyboard.press('Enter'); await page.locator('.pick-cross').waitFor(); await page.keyboard.press('ArrowRight'); await page.waitForTimeout(500); await page.keyboard.press('Enter'); await moved(page); await focusOn(page, '.pin-handle.origin'); assert.equal(await page.locator('.pin-prompt').count(), 0, 'Picking started again');
     const pin = await center(page, '.map-pin'), map = await page.locator('.map-canvas').boundingBox(); assert.ok(pin.x > map.x && pin.x < map.x + map.width);
   }, desk),
+  () => step('the first press after typing a destination reaches its button', async (page, net) => {
+    await page.waitForFunction(() => !document.querySelector('.map-view-controls button').disabled); const field = page.locator('#map-destination');
+    for (const [text, press] of [['Ben', point => page.mouse.click(point.x, point.y)], ['qqq', point => page.touchscreen.tap(point.x, point.y)]]) {
+      await field.fill(text); await page.locator('.landmark-menu').waitFor(); await press(await center(page, '.transport-tabs button:nth-child(2)'));
+      await page.waitForFunction(() => document.querySelector('.transport-tabs button:nth-child(2)').getAttribute('aria-pressed') === 'true', null, { timeout: 3000 }); await page.locator('.landmark-menu').waitFor({ state: 'detached', timeout: 3000 });
+      await page.locator('.transport-tabs button').first().click();
+    }
+    await field.fill('Ben'); await page.locator('.landmark-menu').waitFor(); await page.keyboard.press('Tab'); await page.keyboard.press('Tab'); await page.keyboard.press('Tab'); await page.locator('.landmark-menu').waitFor({ state: 'detached', timeout: 3000 });
+  }),
   () => step('a key held down on a pin starts picking once and picks nothing', async page => {
     await page.waitForFunction(() => !document.querySelector('.map-view-controls button').disabled); await page.locator('.pin-handle.origin').focus();
     for (let i = 0; i < 6; i++) { await page.keyboard.down('Enter'); await page.waitForTimeout(40); } await page.keyboard.up('Enter'); await page.waitForTimeout(400);

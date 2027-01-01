@@ -13,18 +13,24 @@ import { journeyPresentation } from './journeyPresentation';
 setWorkerUrl(new URL(workerUrl, location.href).href);
 setWorkerCount(1);
 const vectorStyle = 'https://tiles.openfreemap.org/styles/positron';
-/** What the sheets leave free of the map, as distances from its edges. A sheet across the map covers its top or bottom, any other one a side. */
+/** The largest part of the map that the sheets leave free, as distances from its edges. Each sheet takes either its side or, if that is better, its top or bottom. */
 function freeArea(map: HTMLElement) {
-  const width = map.clientWidth, height = map.clientHeight, free = { top: 45, bottom: 50, left: 25, right: 25 };
+  const width = map.clientWidth, height = map.clientHeight;
   // Offsets, not the boxes on the screen: a sheet is still unfolding when the route arrives.
-  for (const sheet of map.parentElement!.querySelectorAll<HTMLElement>('.map-search-sheet,.route-sheet')) {
-    const left = sheet.offsetLeft, right = left + sheet.offsetWidth;
-    if (sheet.offsetWidth > width * .6) { if (sheet.matches('.route-sheet')) free.bottom = Math.max(free.bottom, height - sheet.offsetTop + 26); else free.top = Math.max(free.top, sheet.offsetTop + sheet.offsetHeight + 26); }
-    else if (left + right > width) free.right = Math.max(free.right, width - left + 26); else free.left = Math.max(free.left, right + 26);
-  }
+  const sheets = [...map.parentElement!.querySelectorAll<HTMLElement>('.map-search-sheet,.route-sheet')].filter(sheet => sheet.offsetWidth);
+  const ways = [[false, false], [true, false], [false, true], [true, true]].map(across => {
+    const free = { top: 45, bottom: 50, left: 25, right: 25 };
+    sheets.forEach((sheet, i) => {
+      const left = sheet.offsetLeft, right = left + sheet.offsetWidth;
+      if (across[i] || sheet.offsetWidth > width * .6) { if (sheet.matches('.route-sheet')) free.bottom = Math.max(free.bottom, height - sheet.offsetTop + 26); else free.top = Math.max(free.top, sheet.offsetTop + sheet.offsetHeight + 26); }
+      else if (left + right > width) free.right = Math.max(free.right, width - left + 26); else free.left = Math.max(free.left, right + 26);
+    });
+    return { ...free, room: Math.min(width - free.left - free.right, height - free.top - free.bottom) };
+  });
+  const best = ways[0].room >= 160 ? ways[0] : ways.reduce((a, b) => b.room > a.room ? b : a);
   // Pins and a short way between them always need some room.
-  const tall = Math.min(1, Math.max(0, height - 60) / (free.top + free.bottom)), wide = Math.min(1, Math.max(0, width - 60) / (free.left + free.right));
-  return { top: free.top * tall, bottom: free.bottom * tall, left: free.left * wide, right: free.right * wide };
+  const tall = Math.min(1, Math.max(0, height - 60) / (best.top + best.bottom)), wide = Math.min(1, Math.max(0, width - 60) / (best.left + best.right));
+  return { padding: { top: best.top * tall, bottom: best.bottom * tall, left: best.left * wide, right: best.right * wide }, cramped: best.room < 100 };
 }
 const motionDuration = (milliseconds: number) => matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : milliseconds;
 const rasterTiles = ['https://a.tile.openstreetmap.fr/hot/{z}/{x}/{y}.png', 'https://b.tile.openstreetmap.fr/hot/{z}/{x}/{y}.png'];
@@ -39,14 +45,14 @@ const fallbackStyle = (): StyleSpecification => ({ version: 8, sources: { basema
   { id: 'streets', type: 'raster', source: 'basemap', paint: { 'raster-fade-duration': 0 } },
 ] });
 export interface MapHandle { unprojectScreen: (x: number, y: number) => { lat: number; lon: number } | null; center: () => { lat: number; lon: number } | null; focus: () => void }
-type Props = { origin: Place | null; destination: Place | null; road: RoadRoute | null; journey: Journey | null; collapsed: boolean; pickField: Field | null; onPin: (lat: number, lon: number, field: Field) => void };
+type Props = { origin: Place | null; destination: Place | null; road: RoadRoute | null; journey: Journey | null; collapsed: boolean; expanded: boolean; pickField: Field | null; onPin: (lat: number, lon: number, field: Field) => void };
 
 export default forwardRef<MapHandle, Props>(function MapCanvas(props, ref) {
   const { t, locale } = useLocale(), container = useRef<HTMLDivElement>(null), map = useRef<Map | null>(null);
   const current = useRef(props); current.current = props;
   const [epoch, setEpoch] = useState(0), [styleEpoch, setStyleEpoch] = useState(0), [loaded, setLoaded] = useState(false), [tilted, setTilted] = useState(true), [bearing, setBearing] = useState(PALACE_CAMERA.bearing);
   const [health, setHealth] = useState<'loading' | 'ready' | 'recovering' | 'failed' | 'unsupported'>('loading');
-  const markers = useRef<Marker[]>([]), pins = useRef<Partial<Record<Field, { marker: Marker; lat: number; lon: number }>>>({}), cameraSignature = useRef(''), unframed = useRef(false), healthRef = useRef(health); healthRef.current = health;
+  const markers = useRef<Marker[]>([]), pins = useRef<Partial<Record<Field, { marker: Marker; lat: number; lon: number }>>>({}), cameraSignature = useRef(''), unframed = useRef(false), frame = useRef<(() => void) | null>(null), cramped = useRef(false), healthRef = useRef(health); healthRef.current = health;
   useImperativeHandle(ref, () => ({ unprojectScreen(x, y) {
     const bounds = container.current?.getBoundingClientRect(), instance = map.current;
     if (!bounds || !instance || x < bounds.left || x > bounds.right || y < bounds.top || y > bounds.bottom) return null;
@@ -213,14 +219,19 @@ export default forwardRef<MapHandle, Props>(function MapCanvas(props, ref) {
     if (bounds.length && !container.current!.clientWidth) unframed.current = true;
     else if (bounds.length && signature !== cameraSignature.current) {
       cameraSignature.current = signature;
-      const padding = freeArea(container.current!);
-      if (bounds.length === 1) instance.easeTo({ center: bounds[0], zoom: 16, offset: [(padding.left - padding.right) / 2, (padding.top - padding.bottom) / 2], duration: 0 });
-      else {
-        const west = Math.min(...bounds.map(p => p[0])), east = Math.max(...bounds.map(p => p[0])), south = Math.min(...bounds.map(p => p[1])), north = Math.max(...bounds.map(p => p[1]));
-        instance.fitBounds([[west, south], [east, north]], { padding, maxZoom: 17, pitch: instance.getPitch(), bearing: instance.getBearing(), duration: matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 550 });
-      }
+      frame.current = () => {
+        const { padding, cramped: tight } = freeArea(container.current!); cramped.current = tight;
+        if (bounds.length === 1) instance.easeTo({ center: bounds[0], zoom: 16, offset: [(padding.left - padding.right) / 2, (padding.top - padding.bottom) / 2], duration: 0 });
+        else {
+          const west = Math.min(...bounds.map(p => p[0])), east = Math.max(...bounds.map(p => p[0])), south = Math.min(...bounds.map(p => p[1])), north = Math.max(...bounds.map(p => p[1]));
+          instance.fitBounds([[west, south], [east, north]], { padding, maxZoom: 17, pitch: instance.getPitch(), bearing: instance.getBearing(), duration: matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 550 });
+        }
+      };
+      frame.current();
     }
   }, [props.origin, props.destination, props.road, props.journey, props.collapsed, loaded, styleEpoch, locale]);
+  // Steps that were open left no room for the route. Once they are closed it is fitted again; otherwise the visitor's own view stays.
+  useEffect(() => { if (cramped.current && map.current?.getSource('route')) frame.current?.(); }, [props.expanded]);
   function retry() { setEpoch(value => value + 1); }
   return <>
     <div className="map-canvas" ref={container} role="region" aria-label={t('cityMap')} data-map-health={health}/>

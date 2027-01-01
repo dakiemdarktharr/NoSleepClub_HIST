@@ -9,8 +9,15 @@ export default function DestinationInput({value, disabled, onChange, onSearch, o
   const normalize=(text:string)=>text.normalize('NFD').replace(/\p{M}/gu,'').toLowerCase().replaceAll('đ','d');
   const options=LANDMARKS.filter(item=>!filter || normalize(item.names.join(' ')+item.local).includes(normalize(value)));
   useEffect(()=>{ if(active>=0) root.current?.querySelector(`#landmark-${active}`)?.scrollIntoView({block:'nearest'}); },[active]);
+  // A press below the list must reach its button: closing the list at once would move that button away from under the finger.
+  const pressed=useRef(false);
+  useEffect(()=>{
+    const down=()=>{pressed.current=true;},up=()=>{pressed.current=false;setTimeout(()=>{if(root.current&&!root.current.contains(document.activeElement)){setOpen(false);setActive(-1);}});};
+    document.addEventListener('mousedown',down,true);document.addEventListener('mouseup',up,true);
+    return()=>{document.removeEventListener('mousedown',down,true);document.removeEventListener('mouseup',up,true);};
+  },[]);
   const choose=(index:number)=>{if(!options[index])return;onChoose(landmarkPlace(options[index],locale));setOpen(false);setActive(-1);input.current?.focus();};
-  return <div className={`destination-combobox ${open?'is-open':''}`} ref={root} onBlur={event=>{if(!event.currentTarget.contains(event.relatedTarget)){setOpen(false);setActive(-1);}}}>
+  return <div className={`destination-combobox ${open?'is-open':''}`} ref={root} onBlur={event=>{if(!pressed.current&&!event.currentTarget.contains(event.relatedTarget)){setOpen(false);setActive(-1);}}}>
     <div className="destination-controls"><label className="sr-only" htmlFor="map-destination">{t('destination')}</label><input ref={input} id="map-destination" role="combobox" autoComplete="off" aria-autocomplete="list" aria-expanded={open} aria-controls="landmark-options" aria-activedescendant={open&&active>=0?`landmark-${active}`:undefined} value={value} placeholder={t('destinationPlaceholder')} disabled={disabled} onChange={event=>{onChange(event.target.value);setFilter(true);setOpen(true);setActive(-1);}} onKeyDown={event=>{
       if(event.nativeEvent.isComposing)return;
       if(event.key==='ArrowDown'||event.key==='ArrowUp'){event.preventDefault();setOpen(true);setActive(i=>!options.length?-1:i<0?(event.key==='ArrowDown'?0:options.length-1):(i+(event.key==='ArrowDown'?1:-1)+options.length)%options.length);}
