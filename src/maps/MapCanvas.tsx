@@ -22,7 +22,14 @@ function freeArea(map: HTMLElement) {
     const free = { top: 45, bottom: 50, left: 25, right: 25 };
     sheets.forEach((sheet, i) => {
       const left = sheet.offsetLeft, right = left + sheet.offsetWidth;
-      if (across[i] || sheet.offsetWidth > width * .6) { if (sheet.matches('.route-sheet')) free.bottom = Math.max(free.bottom, height - sheet.offsetTop + 26); else free.top = Math.max(free.top, sheet.offsetTop + sheet.offsetHeight + 26); }
+      if (across[i] || sheet.offsetWidth > width * .6) {
+        if (sheet.matches('.route-sheet')) free.bottom = Math.max(free.bottom, height - sheet.offsetTop + 26);
+        else {
+          // On an upright phone the perspective and zoom buttons sit just below the search.
+          const controls = width < 760 && sheet.offsetWidth > width * .6 ? map.parentElement!.querySelector<HTMLElement>('.map-view-controls') : null;
+          free.top = Math.max(free.top, sheet.offsetTop + sheet.offsetHeight + (controls ? controls.offsetHeight + 10 : 26));
+        }
+      }
       else if (left + right > width) free.right = Math.max(free.right, width - left + 26); else free.left = Math.max(free.left, right + 26);
     });
     return { ...free, room: Math.min(width - free.left - free.right, height - free.top - free.bottom) };
@@ -66,7 +73,8 @@ export default forwardRef<MapHandle, Props>(function MapCanvas(props, ref) {
     try {
       instance = new Map({ container: container.current!, style: vectorStyle, ...PALACE_CAMERA, maxPitch: 60, maxZoom: 20, renderWorldCopies: false, attributionControl: { compact: true }, scrollZoom: false, canvasContextAttributes: { antialias: true }, transformRequest: url => ({ url, referrerPolicy: 'strict-origin-when-cross-origin' }) });
     } catch { setHealth('unsupported'); return; }
-    map.current = instance; setTilted(true);
+    map.current = instance; setTilted(true); frame.current = null;
+    instance.on('movestart', event => { if (event.originalEvent) frame.current = null; });
     // Pins and camera controls must work even while an upstream tile request is stalled.
     instance.on('style.load', () => {
       if (!alive) return;
@@ -100,7 +108,14 @@ export default forwardRef<MapHandle, Props>(function MapCanvas(props, ref) {
       }
       setLoaded(true); setStyleEpoch(value => value + 1);
     });
-    instance.on('click', event => { const p = current.current; if (p.pickField) p.onPin(event.lngLat.lat, event.lngLat.lng, p.pickField); });
+    // A touch on a pin hides the sheet on pointerup. Its compatibility click can land on the canvas.
+    let pressed: Field | null = null;
+    const press = () => { pressed = current.current.pickField; };
+    instance.getContainer().addEventListener('pointerdown', press, true);
+    instance.on('click', event => {
+      const field = pressed; pressed = null;
+      if (field && field === current.current.pickField) current.current.onPin(event.lngLat.lat, event.lngLat.lng, field);
+    });
     instance.on('pitchend', () => { if (alive) setTilted(instance.getPitch() > 5); });
     instance.on('rotateend', () => { if (alive) setBearing(instance.getBearing()); });
     const baseSource = () => fallback ? 'basemap' : 'openmaptiles';
@@ -132,11 +147,16 @@ export default forwardRef<MapHandle, Props>(function MapCanvas(props, ref) {
     const lost = (event: Event) => { event.preventDefault(); if (alive) setHealth('recovering'); later(() => setHealth(previous => previous === 'ready' ? previous : 'failed'), 6000); };
     const restored = () => { if (alive) { instance.resize(); instance.triggerRepaint(); setHealth('loading'); } };
     canvas.addEventListener('webglcontextlost', lost); canvas.addEventListener('webglcontextrestored', restored);
+    let lastWidth = container.current!.clientWidth;
     const resize = () => {
       if (!alive) return;
       instance.resize(); instance.triggerRepaint();
       if (unframed.current && container.current!.clientWidth) { unframed.current = false; setStyleEpoch(value => value + 1); }
       const element = container.current!, sheet = element.parentElement?.querySelector('.map-search-sheet');
+      if (element.clientWidth && element.clientWidth !== lastWidth) {
+        lastWidth = element.clientWidth;
+        frame.current?.();
+      }
       if (sheet) element.parentElement!.style.setProperty('--map-controls-top', Math.max(12, sheet.getBoundingClientRect().bottom - element.getBoundingClientRect().top + 10) + 'px');
     };
     const observer = new ResizeObserver(resize); observer.observe(container.current!);
@@ -151,6 +171,7 @@ export default forwardRef<MapHandle, Props>(function MapCanvas(props, ref) {
     later(() => { if (healthRef.current === 'loading' || healthRef.current === 'recovering') { recoveryExhausted = true; setHealth('failed'); } }, 18000);
     return () => {
       alive = false; timers.forEach(clearTimeout); observer.disconnect(); document.removeEventListener('visibilitychange', visible); window.removeEventListener('pageshow', resize);
+      instance.getContainer().removeEventListener('pointerdown', press, true);
       canvas.removeEventListener('webglcontextlost', lost); canvas.removeEventListener('webglcontextrestored', restored);
       for (const marker of [...markers.current, ...Object.values(pins.current).map(pin => pin.marker)]) marker.remove(); markers.current = []; pins.current = {}; instance.remove(); map.current = null;
     };
@@ -216,26 +237,32 @@ export default forwardRef<MapHandle, Props>(function MapCanvas(props, ref) {
     }
     const signature = JSON.stringify([props.origin?.lat, props.origin?.lon, props.destination?.lat, props.destination?.lon, props.road?.meters, props.journey?.seconds, props.collapsed]);
     // While the page still turns, the map has no size to fit the route into.
-    if (bounds.length && !container.current!.clientWidth) unframed.current = true;
-    else if (bounds.length && signature !== cameraSignature.current) {
+    if (!bounds.length) { frame.current = null; cameraSignature.current = ''; }
+    else if (!container.current!.clientWidth) unframed.current = true;
+    else if (signature !== cameraSignature.current) {
       cameraSignature.current = signature;
       frame.current = () => {
-        const { padding, cramped: tight } = freeArea(container.current!); cramped.current = tight;
-        if (bounds.length === 1) instance.easeTo({ center: bounds[0], zoom: 16, offset: [(padding.left - padding.right) / 2, (padding.top - padding.bottom) / 2], duration: 0 });
+        const { padding, cramped: tight } = freeArea(container.current!); cramped.current = tight && current.current.expanded;
+        const offset: [number, number] = [(padding.left - padding.right) / 2, (padding.top - padding.bottom) / 2];
+        if (bounds.length === 1) instance.easeTo({ center: bounds[0], zoom: 16, offset, duration: 0 });
         else {
           const west = Math.min(...bounds.map(p => p[0])), east = Math.max(...bounds.map(p => p[0])), south = Math.min(...bounds.map(p => p[1])), north = Math.max(...bounds.map(p => p[1]));
-          instance.fitBounds([[west, south], [east, north]], { padding, maxZoom: 17, pitch: instance.getPitch(), bearing: instance.getBearing(), duration: matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 550 });
+          // Fit the available size, then offset in screen pixels. fitBounds alone shifts
+          // the centre on the ground plane and loses the top pin on a tilted map.
+          const x = (padding.left + padding.right) / 2, y = (padding.top + padding.bottom) / 2;
+          const camera = instance.cameraForBounds([[west, south], [east, north]], { padding: { top: y, bottom: y, left: x, right: x }, maxZoom: 17, bearing: instance.getBearing() });
+          if (camera) instance.easeTo({ ...camera, offset, duration: motionDuration(550) });
         }
       };
       frame.current();
     }
   }, [props.origin, props.destination, props.road, props.journey, props.collapsed, loaded, styleEpoch, locale]);
   // Steps that were open left no room for the route. Once they are closed it is fitted again; otherwise the visitor's own view stays.
-  useEffect(() => { if (cramped.current && map.current?.getSource('route')) frame.current?.(); }, [props.expanded]);
+  useEffect(() => { if (!props.expanded && cramped.current && map.current?.getSource('route')) frame.current?.(); }, [props.expanded]);
   function retry() { setEpoch(value => value + 1); }
   return <>
     <div className="map-canvas" ref={container} role="region" aria-label={t('cityMap')} data-map-health={health}/>
-    <div className="map-view-controls">
+    <div className="map-view-controls" onClickCapture={() => { frame.current = null; }}>
       <button className="map-perspective" disabled={!loaded} onClick={() => map.current?.easeTo({ pitch: tilted ? 0 : PALACE_CAMERA.pitch, duration: motionDuration(650) })} aria-label={t(tilted ? 'flatMap' : 'tiltedMap')}>{tilted ? '2D' : '3D'}</button>
       <button className="map-north" disabled={!loaded} aria-label={t('resetNorth')} onClick={() => map.current?.easeTo({ bearing: 0, duration: motionDuration(550) })}><span style={{transform:`rotate(${-bearing}deg)`}}><CompassSeal/></span></button>
       <button disabled={!loaded} aria-label={t('zoomIn')} onClick={() => map.current?.zoomIn({ duration: motionDuration(300) })}><Icon name="plus" size={20}/></button>
