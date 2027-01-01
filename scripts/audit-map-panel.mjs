@@ -87,6 +87,17 @@ const steps = [
     await page.keyboard.press('Enter'); await page.locator('.pick-cross').waitFor(); await page.keyboard.press('ArrowRight'); await page.waitForTimeout(500); await page.keyboard.press('Enter'); await moved(page); await focusOn(page, '.pin-handle.origin'); assert.equal(await page.locator('.pin-prompt').count(), 0, 'Picking started again');
     const pin = await center(page, '.map-pin'), map = await page.locator('.map-canvas').boundingBox(); assert.ok(pin.x > map.x && pin.x < map.x + map.width);
   }, desk),
+  () => step('a key held down on a pin starts picking once and picks nothing', async page => {
+    await page.waitForFunction(() => !document.querySelector('.map-view-controls button').disabled); await page.locator('.pin-handle.origin').focus();
+    for (let i = 0; i < 6; i++) { await page.keyboard.down('Enter'); await page.waitForTimeout(40); } await page.keyboard.up('Enter'); await page.waitForTimeout(400);
+    assert.equal(await page.locator('.map-pin').count(), 0, 'A point was picked'); assert.equal(await page.locator('.pin-prompt').count(), 1);
+  }, desk),
+  () => step('directions asked for while a pin is being picked end the picking', async page => {
+    await page.waitForFunction(() => !document.querySelector('.map-view-controls button').disabled); await page.locator('.pin-handle.origin').click(); await page.locator('.pin-prompt').waitFor();
+    await page.locator('.main-nav a').first().click(); await page.waitForFunction(() => location.pathname === '/'); await page.waitForTimeout(600); await page.locator('.tags button').nth(1).click(); await page.waitForFunction(() => location.pathname === '/walk/cathedral'); await page.waitForTimeout(600);
+    await page.locator('.leaflet').nth(1).locator('.look-actions button').first().click(); await page.locator('.route-sheet').waitFor(); assert.equal(await page.locator('.pin-prompt').count(), 0); assert.ok(await page.locator('.map-search-sheet').isVisible());
+    await page.mouse.click(640, 700); await page.waitForTimeout(500); assert.equal(await page.locator('.route-sheet').count(), 1, 'A tap on the map removed the route');
+  }, desk),
   () => step('a press on a pin that slips a little is still a press', async page => {
     await page.locator('#map-origin').fill('Ben Thanh'); const { x, y } = await center(page, '.pin-handle.origin'); await page.mouse.move(x, y); await page.mouse.down(); await page.mouse.move(x + 6, y + 7, { steps: 3 }); await page.mouse.up();
     await page.locator('.pin-prompt').waitFor({ timeout: 3000 }); assert.equal(await page.locator('#map-origin').inputValue(), 'Ben Thanh');

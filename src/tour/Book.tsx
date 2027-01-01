@@ -23,7 +23,7 @@ export default function Book({ state, dispatch, persisted, active, stop, scrolle
   const root = useRef<HTMLDivElement>(null), stage = useRef<HTMLDivElement>(null), canvas = useRef<HTMLCanvasElement>(null), book = useRef<PaperBook | null>(null);
   const turns = useRef<(HTMLDivElement | null)[]>([]), leaflets = useRef<(HTMLElement | null)[]>([]), faces = useRef<(HTMLElement | null)[]>([]), tags = useRef<(HTMLButtonElement | null)[]>([]);
   const [spread, setSpread] = useState(() => spreadOf(stop)), [drawn, setDrawn] = useState<'waiting' | 'live' | 'still'>('waiting'), [restart, setRestart] = useState(false), [online, setOnline] = useState(navigator.onLine);
-  const spreadNow = useRef(spread), activeNow = useRef(active), saved = useRef<number | null>(null), pointer = useRef({ lean: 0, look: 0 }), arriving = useRef<number | null>(null), place = useRef({ width: innerWidth, index: 0, part: 0 }); activeNow.current = active;
+  const spreadNow = useRef(spread), activeNow = useRef(active), saved = useRef<number | null>(null), pointer = useRef({ lean: 0, look: 0 }), arriving = useRef<number | null>(null), place = useRef({ size: '', index: 0, part: 0, from: 0, line: null as number | null, offset: 0 }), heading = useRef<{ index: number; top: number } | null>(null); activeNow.current = active;
   const complete = state.phase === 'complete', begun = state.phase !== 'overview' || state.completed.length > 0;
   useEffect(() => { const update = () => setOnline(navigator.onLine); addEventListener('online', update); addEventListener('offline', update); return () => { removeEventListener('online', update); removeEventListener('offline', update); }; }, []);
 
@@ -33,17 +33,30 @@ export default function Book({ state, dispatch, persisted, active, stop, scrolle
     const away = i - progress, seen = Math.abs(away) < .999; face.style.visibility = seen ? 'visible' : 'hidden'; if (!seen) return;
     face.style.top = away * 100 + '%'; face.style.setProperty('--crease', String(creases[i])); face.style.setProperty('--lift', String(creases[i] - CREASE));
   }), []);
+  const topOf = (index: number) => { const turn = index > 0 ? turns.current[index - 1] : null; return turn ? turn.offsetTop + turn.offsetHeight + 2 : 0; };
+  const sizeOf = () => stage.current!.offsetWidth + 'x' + stage.current!.offsetHeight; // Of the layout: zooming in with two fingers does not count.
+  const turnTo = useCallback((index: number, jump = false) => {
+    const top = topOf(index), smooth = !jump && !calm(); arriving.current = jump ? null : index; heading.current = smooth ? { index, top } : null;
+    if (jump) place.current = { size: sizeOf(), index, part: 0, from: Math.max(0, top - 2), line: null, offset: Math.min(top, 2) };
+    scrollTo({ top, behavior: smooth ? 'smooth' : 'instant' });
+  }, []);
   // Scrolling moves the pages and opens what comes into view. Nothing that has opened folds back.
   const measure = useCallback(() => {
     if (!activeNow.current || !root.current) return;
     const starts = [0, ...turns.current.map(turn => turn ? turn.offsetTop + turn.offsetHeight : 0)], end = root.current.offsetHeight;
-    // Turning the phone or resizing changes every length: keep the reader at the same part of the same page.
-    if (innerWidth !== place.current.width) {
-      const { index, part } = place.current, from = starts[index]; place.current.width = innerWidth;
-      scrollTo({ top: from + part * ((starts[index + 1] ?? end) - from), behavior: 'instant' });
-    }
+    const was = place.current, size = sizeOf(), from = starts[was.index], middle = stage.current!.offsetHeight / 2, going = heading.current;
+    if (going) {
+      // A turn on its way: late fonts and pictures may have moved the page it goes to.
+      if (Math.abs(scrollY - going.top) < 3) heading.current = null;
+      else if (topOf(going.index) !== going.top) { const focus = arriving.current; turnTo(going.index, size !== was.size); arriving.current = focus; }
+    } else if (was.size && size !== was.size) {
+      // Turning the phone or resizing changes every length: keep the reader at the same line, or at the same part of the same page.
+      const sheet = was.line === null ? null : leaflets.current[was.index - 1];
+      scrollTo({ top: sheet ? sheet.offsetTop + was.line! * sheet.offsetHeight - middle : from + was.part * ((starts[was.index + 1] ?? end) - from), behavior: 'instant' });
+    } else if (from !== was.from) scrollTo({ top: from + was.offset, behavior: 'instant' }); // The pages above grew when their fonts arrived.
     const y = scrollY, view = innerHeight; let progress = 0; saved.current = y;
-    const at = starts.filter(start => y >= start).length - 1; place.current = { width: innerWidth, index: at, part: (y - starts[at]) / Math.max(1, (starts[at + 1] ?? end) - starts[at]) };
+    const at = starts.filter(start => y >= start).length - 1, read = at > 0 && at < ENDS ? leaflets.current[at - 1] : null, line = read ? (y + middle - read.offsetTop) / read.offsetHeight : -1;
+    place.current = { size, index: at, part: (y - starts[at]) / Math.max(1, (starts[at + 1] ?? end) - starts[at]), from: starts[at], line: line >= 0 && line <= 1 ? line : null, offset: y - starts[at] };
     for (const turn of turns.current) if (turn) progress += clamp((y - turn.offsetTop) / turn.offsetHeight);
     const nearest = Math.round(progress), narrow = innerWidth < 760;
     const creases = starts.map((_, i) => {
@@ -76,18 +89,19 @@ export default function Book({ state, dispatch, persisted, active, stop, scrolle
     const resize = () => { book.current?.resize(); measure(); };
     const move = (event: PointerEvent) => { if (event.pointerType !== 'mouse' || calm()) return; pointer.current = { look: event.clientX / innerWidth * 2 - 1, lean: clamp(event.clientY / innerHeight) }; if (activeNow.current) book.current?.set(pointer.current); };
     const hidden = () => book.current?.show(activeNow.current && !document.hidden);
+    const rest = () => { heading.current = null; }, takeOver = ['scrollend', 'wheel', 'touchstart', 'keydown'] as const; // The turn has ended, or the reader scrolls on their own.
+    for (const name of takeOver) addEventListener(name, rest, { passive: true });
     addEventListener('scroll', measure, { passive: true }); addEventListener('resize', resize); addEventListener('pointermove', move, { passive: true }); document.addEventListener('visibilitychange', hidden);
     const observer = new ResizeObserver(measure); observer.observe(root.current!);
-    return () => { removeEventListener('scroll', measure); removeEventListener('resize', resize); removeEventListener('pointermove', move); document.removeEventListener('visibilitychange', hidden); observer.disconnect(); };
+    return () => { for (const name of takeOver) removeEventListener(name, rest); removeEventListener('scroll', measure); removeEventListener('resize', resize); removeEventListener('pointermove', move); document.removeEventListener('visibilitychange', hidden); observer.disconnect(); };
   }, [measure]);
 
-  const topOf = (index: number) => { const turn = index > 0 ? turns.current[index - 1] : null; return turn ? turn.offsetTop + turn.offsetHeight + 2 : 0; };
-  const turnTo = useCallback((index: number, jump = false) => { arriving.current = jump ? null : index; scrollTo({ top: topOf(index), behavior: jump || calm() ? 'instant' : 'smooth' }); }, []);
   // Leaving the walk hides it; coming back restores the exact place unless a stop was asked for.
   useLayoutEffect(() => {
     if (!active) { book.current?.show(false); return; }
     const wanted = spreadOf(stop), left = saved.current;
-    if (left !== null && wanted === spreadNow.current && place.current.width === innerWidth) scrollTo({ top: left, behavior: 'instant' }); else turnTo(wanted, true);
+    heading.current = null;
+    if (left === null || wanted !== spreadNow.current) turnTo(wanted, true); else if (place.current.size === sizeOf()) scrollTo({ top: left, behavior: 'instant' });
     book.current?.resize(); book.current?.show(true); measure();
   }, [active]);
   useEffect(() => { if (!active) setRestart(false); }, [active]);

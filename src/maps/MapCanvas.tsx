@@ -13,6 +13,19 @@ import { journeyPresentation } from './journeyPresentation';
 setWorkerUrl(new URL(workerUrl, location.href).href);
 setWorkerCount(1);
 const vectorStyle = 'https://tiles.openfreemap.org/styles/positron';
+/** What the sheets leave free of the map, as distances from its edges. A sheet across the map covers its top or bottom, any other one a side. */
+function freeArea(map: HTMLElement) {
+  const width = map.clientWidth, height = map.clientHeight, free = { top: 45, bottom: 50, left: 25, right: 25 };
+  // Offsets, not the boxes on the screen: a sheet is still unfolding when the route arrives.
+  for (const sheet of map.parentElement!.querySelectorAll<HTMLElement>('.map-search-sheet,.route-sheet')) {
+    const left = sheet.offsetLeft, right = left + sheet.offsetWidth;
+    if (sheet.offsetWidth > width * .6) { if (sheet.matches('.route-sheet')) free.bottom = Math.max(free.bottom, height - sheet.offsetTop + 26); else free.top = Math.max(free.top, sheet.offsetTop + sheet.offsetHeight + 26); }
+    else if (left + right > width) free.right = Math.max(free.right, width - left + 26); else free.left = Math.max(free.left, right + 26);
+  }
+  // Pins and a short way between them always need some room.
+  const tall = Math.min(1, Math.max(0, height - 60) / (free.top + free.bottom)), wide = Math.min(1, Math.max(0, width - 60) / (free.left + free.right));
+  return { top: free.top * tall, bottom: free.bottom * tall, left: free.left * wide, right: free.right * wide };
+}
 const motionDuration = (milliseconds: number) => matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : milliseconds;
 const rasterTiles = ['https://a.tile.openstreetmap.fr/hot/{z}/{x}/{y}.png', 'https://b.tile.openstreetmap.fr/hot/{z}/{x}/{y}.png'];
 const attribution = '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap</a> / <a href="https://www.hotosm.org/" target="_blank" rel="noreferrer">HOT</a> / <a href="https://www.openstreetmap.fr/" target="_blank" rel="noreferrer">OSM France</a>';
@@ -73,10 +86,11 @@ export default forwardRef<MapHandle, Props>(function MapCanvas(props, ref) {
       if (!initialFramed) {
         initialFramed = true;
         const element = container.current!, mobile = element.clientWidth <= 760;
-        const sheet = element.parentElement?.querySelector('.map-search-sheet');
+        const sheet = element.parentElement?.querySelector<HTMLElement>('.map-search-sheet');
+        const beside = mobile && !!sheet && sheet.offsetWidth < element.clientWidth * .6; // A phone on its side.
         const top = Math.min(element.clientHeight * .46, (sheet?.getBoundingClientRect().height || 280) + 24);
         const shortPhone = mobile && element.clientHeight < 720;
-        instance.easeTo({ ...PALACE_CAMERA, zoom: shortPhone ? 17.1 : PALACE_CAMERA.zoom, offset: [mobile ? 0 : 180, mobile ? top / 2 - (shortPhone ? 20 : 0) : 0], duration: 0 });
+        instance.easeTo({ ...PALACE_CAMERA, zoom: shortPhone ? 17.1 : PALACE_CAMERA.zoom, offset: [beside ? (sheet.offsetLeft + sheet.offsetWidth) / 2 : mobile ? 0 : 180, mobile && !beside ? top / 2 - (shortPhone ? 20 : 0) : 0], duration: 0 });
       }
       setLoaded(true); setStyleEpoch(value => value + 1);
     });
@@ -199,11 +213,11 @@ export default forwardRef<MapHandle, Props>(function MapCanvas(props, ref) {
     if (bounds.length && !container.current!.clientWidth) unframed.current = true;
     else if (bounds.length && signature !== cameraSignature.current) {
       cameraSignature.current = signature;
-      const width = container.current!.clientWidth, height = container.current!.clientHeight, mobile = width <= 760;
-      if (bounds.length === 1) instance.easeTo({ center: bounds[0], zoom: 16, duration: 0 });
+      const padding = freeArea(container.current!);
+      if (bounds.length === 1) instance.easeTo({ center: bounds[0], zoom: 16, offset: [(padding.left - padding.right) / 2, (padding.top - padding.bottom) / 2], duration: 0 });
       else {
         const west = Math.min(...bounds.map(p => p[0])), east = Math.max(...bounds.map(p => p[0])), south = Math.min(...bounds.map(p => p[1])), north = Math.max(...bounds.map(p => p[1]));
-        instance.fitBounds([[west, south], [east, north]], { padding: mobile ? { top: Math.min(height * .30, props.collapsed ? 190 : 300), bottom: Math.min(height * .32, paths.length ? 230 : 40), left: 25, right: 25 } : { top: 45, bottom: 50, left: Math.min(width * .35, 400), right: Math.min(width * .35, paths.length ? 390 : 60) }, maxZoom: 17, pitch: instance.getPitch(), bearing: instance.getBearing(), duration: matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 550 });
+        instance.fitBounds([[west, south], [east, north]], { padding, maxZoom: 17, pitch: instance.getPitch(), bearing: instance.getBearing(), duration: matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 550 });
       }
     }
   }, [props.origin, props.destination, props.road, props.journey, props.collapsed, loaded, styleEpoch, locale]);

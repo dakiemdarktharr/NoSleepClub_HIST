@@ -70,7 +70,7 @@ export default function App() {
   const [mapsVisited, setMapsVisited] = useState(view === 'maps');
   const [libraryOpen, setLibraryOpen] = useState(false);
   const appRoot = useRef<HTMLDivElement>(null);
-  const { fold, folding, screen } = useFold();
+  const { fold, folding, waiting, screen } = useFold();
   const video = useRef<HTMLVideoElement>(null);
   const viewfinder = useRef<HTMLDivElement>(null);
   const canvas = useRef(document.createElement('canvas'));
@@ -200,7 +200,7 @@ export default function App() {
   const locked = busy || recording || !!draft;
   const changeView = useCallback((next: Route) => {
     if (locked || libraryOpen && next.view === view) return;
-    if (next.view === view) { go(next); return; }
+    if (next.view === view) { if (waiting.current) void fold(() => go(next)); else go(next); return; } // Staying takes back a choice that is still on its way.
     if (next.view === 'maps' && !mapsVisited && !navigator.onLine) { setError(tourText(locale, 'offline')); return; }
     setLibraryOpen(false); void fold(() => go(next));
   }, [view, locked, libraryOpen, mapsVisited, locale, go, fold]);
@@ -486,7 +486,7 @@ export default function App() {
   ];
   const nav = (place: string) => <nav className={place} aria-label={tourText(locale, 'mainNav')}>{links.map(link => <a key={link.to.view} href={routePath(link.to)} aria-current={view === link.to.view ? 'page' : undefined} aria-disabled={locked || undefined} onClick={event => {
     if (event.metaKey || event.ctrlKey || event.shiftKey) return;
-    event.preventDefault(); changeView(link.to.view === 'walk' && view !== 'walk' ? { view: 'walk', stop: lastStop.current } : link.to);
+    event.preventDefault(); changeView(link.to.view === 'walk' && (view !== 'walk' || waiting.current) ? { view: 'walk', stop: lastStop.current } : link.to);
   }}><Icon name={link.icon} size={20}/><span>{link.label}</span></a>)}</nav>;
   const publicCamera = mode === 'user' && !useRoom;
   const preparing = !modelReady || prediction.reason === emptyPrediction.reason;

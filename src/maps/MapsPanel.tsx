@@ -42,6 +42,7 @@ export default function MapsPanel({ tourRequest }: { tourRequest?: TourRouteRequ
     if (!pickField) { const field = picking.current; picking.current = null; if (field) panel.current?.querySelector<HTMLElement>('.pin-handle.' + field)?.focus({ preventScroll: true }); return; }
     picking.current = pickField; if (pickByKey) map.current?.focus();
     const key = (event: KeyboardEvent) => {
+      if (event.repeat && event.key === 'Enter') return; // Still the press that started picking.
       if (event.key === 'Escape') setPickField(null);
       const point = event.key === 'Enter' && (event.target as HTMLElement).tagName === 'CANVAS' && map.current?.center(); if (point) { event.preventDefault(); pinAt(point.lat, point.lon, pickField); } // Otherwise the same key presses the pin button, which has the focus next.
     };
@@ -64,7 +65,7 @@ export default function MapsPanel({ tourRequest }: { tourRequest?: TourRouteRequ
     if (!tourRequest) return;
     invalidate(); setMode('walk'); setCollapsed(false);
     points.current = { origin: tourRequest.origin, destination: tourRequest.destination };
-    setOrigin(tourRequest.origin); setDestination(tourRequest.destination);
+    setPickField(null); setOrigin(tourRequest.origin); setDestination(tourRequest.destination);
     setOriginText(tourRequest.origin?.name || ''); setDestinationText(tourRequest.destination.name);
 
     if (tourRequest.origin) void plan('walk', { origin: tourRequest.origin, destination: tourRequest.destination });
