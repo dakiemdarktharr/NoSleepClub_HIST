@@ -24,6 +24,8 @@ if (process.argv.includes('--service-only')) {
     const rows = await get('/businfo/gettimetablebyroute/' + routeId);
     for (const line of data.lines.filter(line => line.id.startsWith(`b${routeId}-`))) {
       const variant = variants.find(v => line.id === `b${routeId}-${v.RouteVarId}`);
+      // A new summary may omit values that the previous one supplied.
+      for (const key of ['runningMinutes', 'headwayMinutes', 'serviceHours', 'serviceDays']) delete line[key];
       Object.assign(line, serviceTiming(rows, variant, routeId));
     }
   }
