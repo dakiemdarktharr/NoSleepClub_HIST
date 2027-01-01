@@ -13,6 +13,13 @@ describe('published walk state', () => {
     expect(state.phase).toBe('complete'); expect(state.completed).toEqual(TOUR_SITES.map(site => site.id));
     expect(parseTour(JSON.stringify(state))).toEqual(state);
   });
+  it('resumes at the next stop shown when the middle stop is completed first', () => {
+    const middle = tourReducer(initialTour(), { type: 'open', siteId: 'cathedral' });
+    const next = parseTour(JSON.stringify(tourReducer(middle, { type: 'completeStop' })));
+    expect(next.completed).toEqual(['cathedral']);
+    expect(next.current).toBe('palace');
+    expect(tourReducer(next, { type: 'completeStop' }).current).toBe('post-office');
+  });
   it('opening content, pausing and resuming never invent visits or completion', () => {
     let state = tourReducer(initialTour(), { type: 'open', siteId: 'palace' });
     expect(state.completed).toEqual([]);

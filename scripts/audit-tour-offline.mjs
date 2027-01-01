@@ -32,6 +32,7 @@ try {
  await page.waitForFunction(()=>document.querySelector('.leaflet[data-site="cathedral"] .photo img')?.naturalWidth>0);
  assert.equal(await leaflet('cathedral').locator('.citation').count(),2);
  await page.locator('.bottom-nav a[href="/map"]').click();await page.locator('.error-toast').waitFor();
+ assert.match(await page.locator('.error-toast').innerText(), /You are offline/);
  assert.equal(new URL(page.url()).pathname,'/walk/cathedral');assert.equal(await page.locator('.bottom-nav a[href="/"]').getAttribute('aria-current'),'page');await page.locator('.error-toast button').click();
  await leaflet('cathedral').locator('.done').click();await atStop('palace');
  await leaflet('palace').locator('.tour-audio button').click();await leaflet('palace').locator('.tour-audio p').waitFor();

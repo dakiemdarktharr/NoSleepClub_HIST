@@ -4,7 +4,7 @@ import Icon from '../ui/Icon';
 import Modal from '../ui/Modal';
 import { REVIEWED_AT, TOUR_SITES, type GuideLanguage, type TourSite } from './content';
 import { tourText } from './copy';
-import type { TourAction, TourState } from './state';
+import { nextStop, type TourAction, type TourState } from './state';
 import ReadAloud from './ReadAloud';
 import { WALK_END } from '../route';
 import type { PaperBook, Pose } from '../book/stage';
@@ -117,8 +117,7 @@ export default function Book({ state, dispatch, persisted, active, stop, scrolle
   }
   function finish(site: TourSite) {
     dispatch({ type: 'open', siteId: site.id }); dispatch({ type: 'completeStop' });
-    const done = new Set([...state.completed, site.id]), index = TOUR_SITES.indexOf(site);
-    const next = [...TOUR_SITES.slice(index + 1), ...TOUR_SITES.slice(0, index)].find(item => !done.has(item.id));
+    const next = nextStop(site.id, state.completed);
     turnTo(next ? spreadOf(next.id) : ENDS);
   }
   const names = useMemo(() => TOUR_SITES.map(site => site[state.language].name), [state.language]);

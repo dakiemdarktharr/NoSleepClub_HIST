@@ -3,7 +3,11 @@ import { catalog, LOCALES, translate } from '../src/i18n/catalog';
 import { localizeMessage } from '../src/i18n/runtime';
 import { LANDMARKS, landmarkPlace, landmarkSource } from '../src/maps/landmarks';
 import { maneuverText } from '../src/maps/maneuvers';
+import { tourText } from '../src/tour/copy';
 describe('locale contracts',()=>{
+  it('keeps the offline explanation in every map error toast', () => {
+    for (const locale of LOCALES) expect.soft(localizeMessage(tourText(locale, 'offline'), locale)).toBe(tourText(locale, 'offline'));
+  });
   it('supplies every locale and the same interpolation parameters for every UI message',()=>{
     const placeholders=(text:string)=>[...text.matchAll(/\{(\w+)\}/g)].map(match=>match[1]).sort();
     for(const [key,row] of Object.entries(catalog)){

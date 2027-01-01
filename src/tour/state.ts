@@ -5,6 +5,11 @@ export const initialTour = (language: GuideLanguage = 'en'): TourState => ({ tou
 export type TourAction = { type: 'start' | 'pause' | 'finish' | 'restart' | 'completeStop' } | { type: 'open'; siteId: string } | { type: 'language'; language: GuideLanguage };
 /** Every stop done means the walk is done, whichever stop is read again afterwards. */
 const allDone = (completed: string[]) => TOUR_SITES.every(site => completed.includes(site.id));
+// Continue forward from the stop just read, wrapping around to any skipped stops.
+export function nextStop(current: string, completed: string[]) {
+  const index = TOUR_SITES.findIndex(site => site.id === current);
+  return [...TOUR_SITES.slice(index + 1), ...TOUR_SITES.slice(0, index)].find(site => !completed.includes(site.id));
+}
 export function tourReducer(state: TourState, action: TourAction): TourState {
   switch (action.type) {
     case 'language': return { ...state, language: action.language };
@@ -16,7 +21,7 @@ export function tourReducer(state: TourState, action: TourAction): TourState {
     case 'completeStop': {
       if (state.phase !== 'active') return state;
       const completed = [...new Set([...state.completed, state.current])];
-      const next = TOUR_SITES.find(site => !completed.includes(site.id));
+      const next = nextStop(state.current, completed);
       return { ...state, completed, current: next?.id || state.current, phase: next ? 'active' : 'complete' };
     }
   }

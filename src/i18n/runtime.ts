@@ -1,4 +1,6 @@
 import { LOCALES, type Locale } from './catalog';
+import { tourText } from '../tour/copy';
+const offlineMessages = new Set(LOCALES.map(locale => tourText(locale, 'offline')));
 // Vietnamese is the registered source protocol; these five columns translate it.
 type Row = readonly [string, string, string, string, string];
 const messages: [string[], Row][] = [
@@ -83,6 +85,7 @@ const fallback: Row = ['The action could not be completed. Please retry.', '작�
 const vietnameseMessage = (text: string) => text.replace(/\bfootage\b/gi, 'video').replace(/\bframe\b/gi, 'khung hình').replace(/\bModel\b/g, 'Mô hình').replace(/\bmodel\b/g, 'mô hình');
 export function localizeMessage(text: string, locale: Locale): string {
   if (!text) return '';
+  if (offlineMessages.has(text)) return tourText(locale, 'offline');
   const index = LOCALES.indexOf(locale), direct = lookup.get(text);
   if (direct) return locale === 'vi' ? vietnameseMessage(text) : direct[index];
   for (const [pattern, row] of dynamic) if (pattern.test(text)) return locale === 'vi' ? vietnameseMessage(text) : text.replace(pattern, row[index]);
