@@ -292,6 +292,38 @@ describe('per-client limits', () => {
 });
 
 describe('shared map service', () => {
+  it('still spaces provider calls when a reserved slot is delivered late', async () => {
+    const starts: number[] = [];
+    vi.stubGlobal('fetch', vi.fn(async () => {
+      starts.push(Date.now());
+      return new Response(JSON.stringify({ features: [] }));
+    }));
+    // The first caller has booked a slot, but only learns about it half a second later.
+    const store = db;
+    let delayed = false;
+    db = { collection(name: string) {
+      const rows = store.collection(name);
+      if (name !== 'limits') return rows;
+      return new Proxy(rows, { get(target, key) {
+        if (key !== 'findOneAndUpdate') {
+          const value = Reflect.get(target, key);
+          return typeof value === 'function' ? value.bind(target) : value;
+        }
+        return async (...args: Parameters<typeof rows.findOneAndUpdate>) => {
+          const result = await rows.findOneAndUpdate(...args);
+          if (!delayed && String(args[0].bucket).startsWith('maps-upstream:')) {
+            delayed = true;
+            await new Promise(done => setTimeout(done, 500));
+          }
+          return result;
+        };
+      } });
+    } } as unknown as Db;
+    await call('203.0.113.1', 'maps.search', { query: 'first' });
+    await call('203.0.113.2', 'maps.search', { query: 'second' });
+    expect(starts).toHaveLength(2);
+    expect(starts[1] - starts[0]).toBeGreaterThanOrEqual(1100);
+  }, 15000);
   it('serves waiting clients in the order they asked', async () => {
     const order: string[] = [];
     vi.stubGlobal('fetch', vi.fn(async (url: string) => { order.push(new URL(url).searchParams.get('q')!); return new Response(JSON.stringify({ features: [] })); }));

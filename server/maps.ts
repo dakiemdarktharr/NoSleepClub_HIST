@@ -56,9 +56,15 @@ async function cached<T>(db: Db, key: string, service: string, client: string, g
   if (used > UNCACHED_PER_MINUTE) throw new MapsError(429, 'Đã dùng nhiều lượt bản đồ. Vui lòng thử lại sau.');
   // One upstream request at a time per client; the hold outlasts the longest queue plus the slowest provider timeout.
   const turn = 'maps-turn:' + createHash('sha256').update(service + ':' + client).digest('hex');
-  await lease(db, turn, 20000);
+  await lease(db, turn, 25000);
   let data: T;
-  try { await upstreamSlot(db, service); data = await get(); }
+  try {
+    await upstreamSlot(db, service);
+    // Queue times are reservations. A late database reply or wake-up can bring
+    // consecutive callers together, so check the shared gap again at dispatch.
+    await lease(db, 'maps-dispatch:' + service, UPSTREAM_GAP);
+    data = await get();
+  }
   finally { await db.collection('limits').updateOne({ bucket: turn }, { $set: { availableAt: Date.now() + (used > BURST ? YIELD : 0) } }); }
   await db.collection('maps_cache').updateOne({ key: digest }, { $set: { data, expiresAt: new Date(Date.now() + 86400000) } }, { upsert: true });
   return data;
