@@ -79,6 +79,17 @@ try {
   checks.push('partial upload: a second visitor with the read link sees only the finished clip');
   let finished = false; fault = action => finished ? 'offline' : action === 'footage.complete' ? (finished = true, 'reply') : undefined;
   await save(owner); await refused(owner, DOWN); assert.deepEqual(await stored(), ['Church:ready', 'Desk:ready']);
+  const form = owner.locator('.draft-form');
+  await form.locator('.draft-options summary').click();
+  const locked = await form.locator('#place-name, #linked-site, #footage-kind, input[type=checkbox]').evaluateAll((inputs: HTMLInputElement[]) => inputs.map(input => input.disabled));
+  await close(owner);
+  const warning = await owner.locator('.leaving p').innerText();
+  assert.match(warning, /may already be saved/i);
+  assert.deepEqual(locked, [true, true, true, true]);
+  await owner.locator('.leaving button').first().click();
+  await form.locator('.draft-options summary').click();
+  assert.match(await form.innerText(), /may already be saved/i);
+  checks.push('lost reply: the original metadata is locked and closing the draft explains the uncertainty');
   const finishedId = (await db.collection('footages').findOne({ label: 'Church' }))!.footageId;
   recovered(); await save(owner); await accepted(owner); assert.deepEqual(await stored(), ['Church:ready', 'Desk:ready']);
   assert.equal((await db.collection('footages').findOne({ label: 'Church' }))!.footageId, finishedId, 'a retry replaced the completed upload');

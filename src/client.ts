@@ -32,23 +32,27 @@ export async function deleteFootage(room: Room, footageId: string) {
 const abandoned = new Map<string, string>();
 // A lost final reply can mean the server already published this recording.
 // Keep only the IDs needed for a retry while the draft itself is still alive.
-const unconfirmed = new WeakMap<Blob, Map<string, string>>();
+type PendingClip = { id: string; draft: string };
+const unconfirmed = new WeakMap<Blob, Map<string, PendingClip>>();
+export function awaitingConfirmation(video: Blob, room: Room) { return !!unconfirmed.get(video)?.has(room.id); }
 export async function saveFootage(room: Room, video: Blob, frames: Feature[], metadata: { label: string; siteId?: string; background: boolean; kind: 'reference' | 'validation'; duration: number; cover: string }, progress: (value: string) => void) {
   const chunks = Math.ceil(video.size / CHUNK_SIZE);
-  const draft = JSON.stringify([room.id, metadata.label, metadata.siteId, metadata.kind, metadata.background, metadata.duration, metadata.cover, frames.length]);
-  const attempts = unconfirmed.get(video) ?? new Map<string, string>();
-  const previous = attempts.get(draft);
+  const draft = JSON.stringify([metadata.label, metadata.siteId, metadata.kind, metadata.background, metadata.duration, metadata.cover, frames.length]);
+  const attempts = unconfirmed.get(video) ?? new Map<string, PendingClip>();
+  const previous = attempts.get(room.id);
   async function complete(footageId: string) {
     // Completion is idempotent for both pending and already-ready clips.
     await rpc('footage.complete', { footageId }, room, true);
-    attempts.delete(draft);
+    attempts.delete(room.id);
     return footageId;
   }
   if (previous) {
-    try { return await complete(previous); }
+    // Never publish the same recording as a second training or validation clip.
+    if (previous.draft !== draft) throw new Error('Hãy xác nhận lần lưu trước với thông tin ban đầu của video.');
+    try { return await complete(previous.id); }
     catch (error) {
       if ((error as { status?: number }).status !== 404 || (error as Error).message !== 'Không tìm thấy footage trong phòng này.') throw error;
-      attempts.delete(draft); // The server reclaimed the unfinished upload or it was removed.
+      attempts.delete(room.id); // The server reclaimed the unfinished upload or it was removed.
     }
   }
   for (const [id, roomId] of abandoned) if (roomId === room.id) {
@@ -70,7 +74,7 @@ export async function saveFootage(room: Room, video: Blob, frames: Feature[], me
     throw error;
   }
   // After this point automatic deletion could erase a completed clip.
-  attempts.set(draft, created.id);
+  attempts.set(room.id, { id: created.id, draft });
   unconfirmed.set(video, attempts);
   return complete(created.id);
 }

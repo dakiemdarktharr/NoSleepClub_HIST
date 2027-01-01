@@ -12,6 +12,20 @@ describe('public reverse-geocoding RPC',()=>{
     expect(await mapsAction(db,req,payload)).toEqual({address:'135 Nam Kỳ Khởi Nghĩa, Thành phố Hồ Chí Minh'});
     expect(fetcher.mock.calls[0][0]).toContain('https://photon.komoot.io/reverse?');
   });
+  it.each([
+    [{ type: 'city' }, null],
+    [{ osm_key: 'place', osm_value: 'city' }, null],
+    [{ type: 'city', street: '  ' }, null],
+    [{ type: 'city', street: 'Test Road' }, 'Test Road, Testland'],
+    [{ type: 'house', osm_key: 'amenity', osm_value: 'museum' }, 'Sampleville, Testland'],
+    [{}, 'Sampleville, Testland'],
+  ] as const)('preserves the provider classification without a redundant city field (%o)', async (extra, address) => {
+    const properties = { name: 'Sampleville', country: 'Testland', ...extra };
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({
+      features: [{ properties, geometry: { coordinates: [106.695, 10.777] } }],
+    }))));
+    expect(await mapsAction(db, req, payload)).toEqual({ address });
+  });
   it('bounds coordinates before making a provider request',async()=>{
     const fetcher=vi.fn();vi.stubGlobal('fetch',fetcher);
     await expect(mapsAction(db,req,{...payload,point:{lat:0,lon:0}})).rejects.toThrow();expect(fetcher).not.toHaveBeenCalled();

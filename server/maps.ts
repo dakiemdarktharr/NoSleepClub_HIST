@@ -82,10 +82,10 @@ export async function mapsAction(db: Db, req: IncomingMessage, payload: Record<s
   if ((await spend(db, 'maps', client, HOUR)).count > 150) throw new MapsError(429, 'Đã dùng nhiều lượt bản đồ. Vui lòng thử lại sau.');
   if (payload.action === 'maps.reverse') {
     const location = point.parse(payload.point);
-    return { address: await cached<string | null>(db, JSON.stringify(['reverse-photon-v1', location]), 'photon', client, async () => {
+    return { address: await cached<string | null>(db, JSON.stringify(['reverse-photon-v2', location]), 'photon', client, async () => {
       const params = new URLSearchParams({ lat: String(location.lat), lon: String(location.lon), radius: '0.15', limit: '1' });
       const text = z.string().max(300).optional();
-      const data = await provider('https://photon.komoot.io/reverse?' + params, 10000, z.object({ features: z.array(z.object({ properties: z.object({ name: text, housenumber: z.union([z.string().max(100), z.number()]).optional(), street: text, district: text, locality: text, city: text, county: text, country: text }), geometry: z.object({ coordinates: z.tuple([z.number().finite(), z.number().finite()]) }) })).max(1) }), NO_PLACES);
+      const data = await provider('https://photon.komoot.io/reverse?' + params, 10000, z.object({ features: z.array(z.object({ properties: z.object({ type: text, osm_key: text, osm_value: text, name: text, housenumber: z.union([z.string().max(100), z.number()]).optional(), street: text, district: text, locality: text, city: text, county: text, country: text }), geometry: z.object({ coordinates: z.tuple([z.number().finite(), z.number().finite()]) }) })).max(1) }), NO_PLACES);
       return pinnedAddress(data.features[0], location);
     }) };
   }

@@ -1,6 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import QRCode from 'qrcode';
-import { canJoinRoom, confirmOfferedKey, deleteFootage, downloadFootage, loadCatalog, ownRoom, rememberRoom, restoreRoom, rpc, saveFootage, shareLink, Vision, VISION_OUTDATED } from './client';
+import { awaitingConfirmation, canJoinRoom, confirmOfferedKey, deleteFootage, downloadFootage, loadCatalog, ownRoom, rememberRoom, restoreRoom, rpc, saveFootage, shareLink, Vision, VISION_OUTDATED } from './client';
 import { predictionFreshness, quality, TemporalGate } from './recognition';
 import { currentModel, selectTrainingFrames, sourceIdsFor } from './fewshot';
 import { readModelCache, writeModelCache } from './model-cache';
@@ -25,7 +25,7 @@ function MapsMissing(_: { tourRequest: TourRouteRequest | null }) {
   return <div className="map-loading"><p role="alert">{navigator.onLine ? t('mapTilesFailed') : tourText(locale, 'offline')}</p><button className="primary" onClick={() => location.reload()}>{t('retry')}</button></div>;
 }
 
-type Draft = { blob: Blob; frames: Feature[]; captured: CapturedFrame[]; duration: number; cover: string; savedId?: string };
+type Draft = { blob: Blob; frames: Feature[]; captured: CapturedFrame[]; duration: number; cover: string; savedId?: string; unconfirmed?: boolean };
 const emptyPrediction: Prediction = { label: null, reason: 'Chờ camera và mẫu tham chiếu', similarity: 0, inliers: 0 };
 const seconds = (value: number) => `${Math.floor(value / 60).toString().padStart(2, '0')}:${Math.floor(value % 60).toString().padStart(2, '0')}`;
 const sizeText = (value: number) => `${(value / 1024 / 1024).toFixed(1)} MB`;
@@ -501,6 +501,7 @@ export default function App() {
   async function submitFootage(event: React.FormEvent) {
     event.preventDefault(); if (busy || !draft || !label.trim()) return;
     setLeaving(false); setBusy(true); setError('');
+    let target: Room | null = null;
     try {
       if (draft.blob.size > MAX_VIDEO_BYTES) throw new Error('Video vượt 24 MB của bản test. Tải video về để giữ lại, rồi quay đoạn ngắn hơn.');
       if (!draft.captured.length) throw new Error('Video chưa có frame rõ. Hãy giữ máy ổn định và quay lại 5 giây.');
@@ -517,10 +518,10 @@ export default function App() {
         if (!frames.length) throw new Error('Không đọc được frame rõ từ video. Hãy quay lại nơi có ánh sáng tốt hơn.');
         setDraft(previous => previous ? { ...previous, frames } : previous);
       }
-      const target = await ensureDeveloperRoom();
+      target = await ensureDeveloperRoom();
       if (!draft.savedId) {
         const savedId = await saveFootage(target, draft.blob, frames, { label: label.trim(), ...(siteId && !background ? { siteId } : {}), kind, background, duration: draft.duration, cover: draft.cover }, setStatus);
-        setDraft(previous => previous ? { ...previous, frames, savedId } : previous);
+        setDraft(previous => previous ? { ...previous, frames, savedId, unconfirmed: false } : previous);
       }
       const clips = await refresh(target);
       const trained = await prepareClassifier(target, clips, true);
@@ -529,7 +530,11 @@ export default function App() {
       setDraft(null); setLeaving(false);
       if (!trained) return;
       setStatus(`Đã huấn luyện ${trained.classes.filter(item => !item.background).length} khu vực. Mở Camera để thử ngay.`);
-    } catch (error) { fail(error); } finally { setBusy(false); }
+    } catch (error) {
+      const unconfirmed = target ? awaitingConfirmation(draft.blob, target) : draft.unconfirmed;
+      setDraft(previous => previous?.blob === draft.blob ? { ...previous, unconfirmed } : previous);
+      fail(error);
+    } finally { setBusy(false); }
   }
   function reloadRoom() {
     setError(''); setRoomState('loading');
@@ -619,6 +624,7 @@ export default function App() {
     catch (error) { fail(error); }
   }
 
+  const metadataLocked = busy || !!draft?.savedId || !!draft?.unconfirmed;
   function dropDraft() { setDraft(null); setLeaving(false); setError(''); setStatus('Quay 5 giây, rồi đặt tên khu vực.'); }
 
   const links: { to: Route; label: string; icon: 'book' | 'camera' | 'map' }[] = [
@@ -676,16 +682,17 @@ export default function App() {
       <a className="source-link" href="https://github.com/dakiemdarktharr/NoSleepClub_HIST" target="_blank" rel="noreferrer">{t('sourceCode')}</a>
     </Modal>}
     {draft && <Modal title={t('namePlace')} onClose={() => { if (draft.savedId) dropDraft(); else setLeaving(true); }} locked={busy}>
-      {leaving && <div className="warning leaving" role="alert"><p>{tourText(locale, 'unsaved')}</p><div className="modal-actions"><button autoFocus onClick={() => setLeaving(false)}>{tourText(locale, 'keepEditing')}</button><button onClick={dropDraft}>{t('discardVideo')}</button></div></div>}
+      {leaving && <div className="warning leaving" role="alert"><p>{tourText(locale, draft.unconfirmed ? 'saveUnknown' : 'unsaved')}</p><div className="modal-actions"><button autoFocus onClick={() => setLeaving(false)}>{tourText(locale, 'keepEditing')}</button><button onClick={dropDraft}>{draft.unconfirmed ? t('close') : t('discardVideo')}</button></div></div>}
       <p className="draft-meta">{seconds(draft.duration)} / {sizeText(draft.blob.size)} / {t('clearFrames', {n: draft.captured.length})}</p>
-      <form onSubmit={event => void submitFootage(event)} className="draft-form"><label htmlFor="place-name">{t('placeName')}</label><input autoFocus id="place-name" onInvalid={event=>event.currentTarget.setCustomValidity(t('requiredName'))} placeholder={t('deskExample')} maxLength={80} value={label} onChange={event => {event.currentTarget.setCustomValidity('');setLabel(event.target.value);}} required disabled={busy || !!draft.savedId}/>
-        <label htmlFor="linked-site">{tourText(locale, 'bindSite')}</label><select id="linked-site" value={siteId} disabled={busy || !!draft.savedId || background} onChange={event => setSiteId(event.target.value)}><option value="">{tourText(locale, 'none')}</option>{TOUR_SITES.map(site => <option key={site.id} value={site.id}>{site[tour.state.language].name}</option>)}</select>
-        <details className="draft-options"><summary>{t('footageOptions')}</summary><label htmlFor="footage-kind">{t('useFor')}</label><select id="footage-kind" value={kind} onChange={event => setKind(event.target.value as typeof kind)} disabled={busy || !!draft.savedId}><option value="reference">{t('reference')}</option><option value="validation">{t('validation')}</option></select><label className="checkbox-label"><input type="checkbox" checked={background} onChange={event => setBackground(event.target.checked)} disabled={busy || !!draft.savedId}/>{t('backgroundCheck')}</label></details>
+      <form onSubmit={event => void submitFootage(event)} className="draft-form"><label htmlFor="place-name">{t('placeName')}</label><input autoFocus id="place-name" onInvalid={event=>event.currentTarget.setCustomValidity(t('requiredName'))} placeholder={t('deskExample')} maxLength={80} value={label} onChange={event => {event.currentTarget.setCustomValidity('');setLabel(event.target.value);}} required disabled={metadataLocked}/>
+        <label htmlFor="linked-site">{tourText(locale, 'bindSite')}</label><select id="linked-site" value={siteId} disabled={metadataLocked || background} onChange={event => setSiteId(event.target.value)}><option value="">{tourText(locale, 'none')}</option>{TOUR_SITES.map(site => <option key={site.id} value={site.id}>{site[tour.state.language].name}</option>)}</select>
+        <details className="draft-options"><summary>{t('footageOptions')}</summary><label htmlFor="footage-kind">{t('useFor')}</label><select id="footage-kind" value={kind} onChange={event => setKind(event.target.value as typeof kind)} disabled={metadataLocked}><option value="reference">{t('reference')}</option><option value="validation">{t('validation')}</option></select><label className="checkbox-label"><input type="checkbox" checked={background} onChange={event => setBackground(event.target.checked)} disabled={metadataLocked}/>{t('backgroundCheck')}</label></details>
+        {draft.unconfirmed && !leaving && <p className="warning" role="status">{tourText(locale, 'saveUnknown')}</p>}
         <p className="clip-notice">{tourText(locale, 'clipNotice')}</p>
         {!draft.captured.length && <p className="warning">{t('noClearFrames')}</p>}
-        <button className="primary wide" disabled={busy || !label.trim() || !draft.captured.length || draft.blob.size > MAX_VIDEO_BYTES}>{busy ? <><i className="spinner"/>{t('learning')}</> : draft.savedId ? t('retryTrain') : t('saveTrain')}</button>
+        <button className="primary wide" disabled={busy || !label.trim() || !draft.captured.length || draft.blob.size > MAX_VIDEO_BYTES}>{busy ? <><i className="spinner"/>{t('learning')}</> : draft.savedId ? t('retryTrain') : draft.unconfirmed ? t('retry') : t('saveTrain')}</button>
       </form>
-      <div className="modal-actions"><button disabled={busy} onClick={() => saveBlob(draft.blob, `footage.${draft.blob.type.includes('mp4') ? 'mp4' : 'webm'}`)}>{t('downloadVideo')}</button><button disabled={busy} onClick={() => { if (draft.savedId) dropDraft(); else setLeaving(true); }}>{draft.savedId ? t('close') : t('discardVideo')}</button></div>
+      <div className="modal-actions"><button disabled={busy} onClick={() => saveBlob(draft.blob, `footage.${draft.blob.type.includes('mp4') ? 'mp4' : 'webm'}`)}>{t('downloadVideo')}</button><button disabled={busy} onClick={() => { if (draft.savedId) dropDraft(); else setLeaving(true); }}>{draft.savedId || draft.unconfirmed ? t('close') : t('discardVideo')}</button></div>
       {busy && <p className="training-status" role="status">{m(status)}</p>}{error && <p className="warning" role="alert">{m(error)}</p>}
     </Modal>}
     {showQR && <Modal title={qrTarget === 'tour' ? tourText(locale, 'share') : room ? t('shareReferences') : t('openApp')} onClose={() => setShowQR(false)}><p>{qrTarget === 'tour' ? tourText(locale, 'intro') : t('qrHint')}</p>{qrImage && <img className="qr-image" src={qrImage} alt={t('qrAlt')}/>}<input aria-label={qrTarget === 'tour' ? tourText(locale, 'share') : t('roomLink')} readOnly value={link} onFocus={event => event.currentTarget.select()}/><div className="qr-actions"><button disabled={!navigator.clipboard} onClick={() => { navigator.clipboard?.writeText(link).then(() => setLinkCopied(true)).catch(fail); }}>{t('copyLink')}</button><button disabled={!qrImage} onClick={() => { const a = document.createElement('a'); a.href = qrImage; a.download = BRAND_FILE + '-QR.png'; a.click(); }}>{t('downloadQR')}</button></div>{linkCopied && <p role="status">{m('Đã sao chép link.')}</p>}{error && <p className="warning" role="alert">{m(error)}</p>}</Modal>}

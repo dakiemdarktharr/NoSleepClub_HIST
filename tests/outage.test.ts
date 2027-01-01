@@ -171,6 +171,44 @@ describe('a clip saved while the connection breaks', () => {
     expect(await save(room)).not.toBe(pending.id);
     expect(await clips(room)).toHaveLength(1);
   });
+  it.each([
+    { kind: 'validation' as const }, { label: 'Renamed' }, { siteId: 'palace' }, { background: true },
+  ])('refuses changed metadata %o after a lost reply without replacing the original', async patch => {
+    cut = action => action === 'footage.complete' ? 'reply' : undefined;
+    await expect(save(room)).rejects.toThrow();
+    const [original] = await clips(room);
+    const calls: string[] = [];
+    cut = action => { calls.push(action); return undefined; };
+    const edited = { label: 'Desk', kind: 'reference' as const, background: false, duration: 5, cover: 'data:image/jpeg;base64,AAAA', ...patch };
+    await expect.soft(saveFootage(room, video, [feature], edited, () => {})).rejects.toThrow();
+    expect.soft(calls).toEqual([]);
+    expect.soft(await clips(room, room.writeKey)).toEqual([original]);
+    expect(await save(room)).toBe(original.id);
+    expect(await clips(room)).toEqual([original]);
+  });
+  it('does not publish an unconfirmed pending clip with different metadata', async () => {
+    cut = action => action === 'footage.complete' ? 'request' : undefined;
+    await expect(save(room)).rejects.toThrow();
+    const [pending] = await clips(room, room.writeKey);
+    cut = () => undefined;
+    await expect.soft(saveFootage(room, video, [feature], {
+      label: 'Desk', background: false, kind: 'validation', duration: 5, cover: 'data:image/jpeg;base64,AAAA',
+    }, () => {})).rejects.toThrow();
+    expect(await clips(room)).toHaveLength(0);
+    expect(await save(room)).toBe(pending.id);
+  });
+  it('tracks the same recording independently in separate rooms', async () => {
+    const other = (await send(rpc, { action: 'workspace.create' })).body;
+    cut = action => action === 'footage.complete' ? 'reply' : undefined;
+    await expect(save(room)).rejects.toThrow();
+    const [original] = await clips(room);
+    cut = () => undefined;
+    const separate = await save(other);
+    expect(separate).not.toBe(original.id);
+    expect(await save(room)).toBe(original.id);
+    expect(await clips(room)).toEqual([original]);
+    expect(await clips(other)).toHaveLength(1);
+  });
   it('stays closed to another room', async () => {
     await save(room); const other = (await send(rpc, { action: 'workspace.create' })).body;
     expect((await send(rpc, { action: 'workspace.get', roomId: room.id, key: other.writeKey })).status).toBe(403);
