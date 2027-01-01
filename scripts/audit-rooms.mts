@@ -25,7 +25,7 @@ async function makeRoom(...labels: string[]) {
   return room as { id: string; readKey: string; writeKey: string };
 }
 const browser = await chromium.launch({ headless: true, args: ['--enable-unsafe-swiftshader'], ...(process.env.CHROMIUM_EXECUTABLE ? { executablePath: process.env.CHROMIUM_EXECUTABLE } : {}) });
-type Net = { calls: string[]; down: boolean; slow: number };
+type Net = { afterList?: () => Promise<void>; calls: string[]; down: boolean; slow: number };
 async function step(name: string, stored: object | null, run: (page: any, net: Net, context: any) => Promise<void>, options: Options = {}) {
   const context = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, reducedMotion: 'reduce', serviceWorkers: 'block' }), net: Net = { calls: [], down: false, slow: 0 };
   await context.route((url: URL) => url.origin !== new URL(base).origin, (route: any) => route.abort());
@@ -33,7 +33,11 @@ async function step(name: string, stored: object | null, run: (page: any, net: N
   await context.route('**/api/rpc', async (route: any) => {
     const body = JSON.parse(route.request().postData()); net.calls.push(body.action); if (net.down) return route.abort('connectionfailed');
     if (net.slow && body.action === 'workspace.get') await new Promise(resolve => setTimeout(resolve, net.slow));
-    try { await route.fulfill({ json: await dispatch(db, request('203.0.113.8'), body) }); } catch (error: any) { await route.fulfill({ status: error.code || 500, json: { error: error.message } }).catch(() => {}); }
+    try {
+      const json = await dispatch(db, request('203.0.113.8'), body);
+      if (body.action === 'workspace.get') await net.afterList?.();
+      await route.fulfill({ json });
+    } catch (error: any) { await route.fulfill({ status: error.code || 500, json: { error: error.message } }).catch(() => {}); }
   });
   await context.addInitScript('globalThis.__name = value => value'); // tsx names inner functions with a helper the page does not have
   await context.addInitScript(({ room, storageBlocked }: any) => {
@@ -57,7 +61,36 @@ const teach = async (page: any) => { await menu(page); await page.locator('.menu
 const focused = (page: any) => page.evaluate(() => document.activeElement!.className.split(' ')[0] || document.activeElement!.tagName);
 const link = (room: { id: string; readKey: string }) => `${base}/?room=${room.id}#view=${room.readKey}`;
 const own = await makeRoom('My clip'), friend = await makeRoom('Friend clip'), two = await makeRoom('One', 'Two'), pair = await makeRoom('One', 'Two'), mine = await makeRoom('Old clip'), tabs = await makeRoom('One', 'Two'), keys = await makeRoom('One', 'Two');
+const retryRoom = await makeRoom('One', 'Two'), delayed = await makeRoom('First');
 const steps = [
+  () => step('leaving teaching without a room keeps the public camera', null, async page => {
+    await page.goto(base + '/'); await teach(page);
+    await page.locator('.leave-studio').click(); await page.waitForFunction(() => location.pathname === '/');
+    await page.locator('.bottom-nav a[href="/camera"]').click(); await page.locator('.camera-start').waitFor();
+    assert.equal(await page.locator('.targets li').count(), 3);
+  }),
+  () => step('Retry replaces a running model after a failed refresh', retryRoom, async (page, net) => {
+    await page.goto(base + '/camera'); await page.locator('.camera-start').click(); await result(page, 'model of 2');
+    net.down = true; await menu(page); await page.locator('[role=dialog] button.wide').last().click();
+    await page.locator('[role=dialog] .warning[role=alert]').waitFor();
+    await db.collection('footages').deleteOne({ roomId: retryRoom.id, label: 'Two' });
+    net.down = false; await page.locator('[role=dialog] .room-failed button').click();
+    await places(page, 'One'); await close(page); await result(page, 'model of 1');
+  }),
+  () => step('an old room list cannot undo a later save', delayed, async (page, net) => {
+    let release!: () => void;
+    const held = new Promise<void>(done => { release = done; });
+    const captured = new Promise<void>(done => {
+      net.afterList = () => { net.afterList = undefined; done(); return held; };
+    });
+    await page.goto(base + '/teach'); await captured;
+    await page.locator('.camera-start').click(); await page.locator('.capture-button').click();
+    await page.locator('#place-name').fill('Second', { timeout: 20000 });
+    await page.locator('.draft-form .primary').click(); await page.locator('#place-name').waitFor({ state: 'detached' });
+    await menu(page); await places(page, 'Second', 'First');
+    release(); await page.waitForTimeout(500);
+    assert.deepEqual(await page.locator('[role=dialog] .footage h3').allTextContents(), ['Second', 'First']);
+  }),
   () => step('after opening a friend\'s room, teaching and its QR code go back to the own room, the camera keeps the friend\'s', own, async (page, net) => {
     await page.goto(link(friend)); await page.locator('.camera-start-page p', { hasText: '1' }).waitFor(); await menu(page); await places(page, 'Friend clip');
     await page.locator('.menu-links button').nth(1).click(); await page.waitForFunction(() => location.pathname === '/teach'); await menu(page); await places(page, 'My clip');

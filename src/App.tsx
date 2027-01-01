@@ -107,13 +107,24 @@ export default function App() {
     roomNow.current = next; activeModelRoom.current = next.id; preparation.current = null;
     setRoom(next); setFootages([]); setRoomState('loading'); setLearnedCount(0);
   }
-  async function refresh(target = roomNow.current) {
+  const latestList = useRef<{ target: Room; result: Promise<Footage[]> } | null>(null);
+  async function refresh(target = roomNow.current): Promise<Footage[]> {
     if (!target) return [];
     asked.current = target; setRoomState('loading');
-    try {
-      const data = await rpc<{ footages: Footage[] }>('workspace.get', {}, target);
-      if (roomNow.current === target) { setFootages(data.footages); setRoomState('ready'); } return data.footages;
-    } catch (error) { if (roomNow.current === target) setRoomState('failed'); throw error; }
+    // A background read can finish after a save. Its callers also need the newer list.
+    const result: Promise<Footage[]> = rpc<{ footages: Footage[] }>('workspace.get', {}, target).then(data => {
+      const latest = latestList.current;
+      if (latest?.target === target && latest.result !== result) return latest.result;
+      if (roomNow.current === target) { setFootages(data.footages); setRoomState('ready'); }
+      return data.footages;
+    }, error => {
+      const latest = latestList.current;
+      if (latest?.target === target && latest.result !== result) return latest.result;
+      if (roomNow.current === target) setRoomState('failed');
+      throw error;
+    });
+    latestList.current = { target, result };
+    return result;
   }
   async function ensureVision() {
     if (!initialization.current) {
@@ -212,7 +223,7 @@ export default function App() {
     const room = roomNow.current;
     if (view === 'studio') {
       const own = room?.writeKey ? null : ownRoom(); if (own) { visited.current = room; openRoom(own); }
-      sourceIsRoom.current = true; setUseRoom(true); setStatus('Quay một video 5 giây để dạy khu vực.');
+      sourceIsRoom.current = !!(own || room); setUseRoom(sourceIsRoom.current); setStatus('Quay một video 5 giây để dạy khu vực.');
       const target = own || room; if (target) void refresh(target).catch(error => { if (roomNow.current === target) fail(error); });
     }
     if (view === 'camera') {
@@ -328,13 +339,13 @@ export default function App() {
       await new Promise(resolve => setTimeout(resolve, 60));
     }
   }
-  async function startRecognition(update = false) {
+  async function startRecognition(update = false, target = room) {
     const currentCamera = cameraGeneration.current;
     const pause = () => { setPrediction(emptyPrediction); recognizing.current = false; generation.current++; };
     if (!update) pause(); // An update keeps recognizing with the old model until the new one is there.
     let model: TrainedClassifier | null;
-    if (useRoom && room) {
-      model = await (update ? prewarm(room, await refresh()) : preparation.current || loadRoomModel(room));
+    if (useRoom && target) {
+      model = await (update ? prewarm(target, await refresh(target)) : preparation.current || loadRoomModel(target));
     } else {
       activeModelRoom.current = null;
       await ensureVision(); model = await publicReferenceModel();
@@ -424,7 +435,11 @@ export default function App() {
   function reloadRoom() {
     setError(''); setRoomState('loading');
     void takeOfferedKey().then(async () => {
-      const target = roomNow.current; if (target) await (activeRole.current === 'user' && sourceIsRoom.current ? loadRoomModel(target) : refresh(target));
+      const target = roomNow.current;
+      if (!target) return;
+      if (activeRole.current !== 'user' || !sourceIsRoom.current) await refresh(target);
+      else if (recognizing.current) await startRecognition(true, target);
+      else await loadRoomModel(target);
     }).catch(fail);
   }
   async function removeFootage(item: Footage) {
